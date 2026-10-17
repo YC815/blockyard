@@ -2,6 +2,7 @@ from datetime import datetime
 
 import cv2
 import numpy as np
+import pytest
 
 from scan.frames import ImuSample
 from scan.rawfmt import FrameRow, SegmentReader, SegmentWriter, segment_dirname
@@ -52,3 +53,23 @@ def test_frame_row_visible_before_close(tmp_path, small_calib):
         "idx,color_dev_us,depth_dev_us,color_global_us,depth_global_us,color_sys_us",
         "0,1,2,3,4,5",
     ]
+
+
+def test_write_frame_rejects_wrong_depth_type(tmp_path, small_calib):
+    w = SegmentWriter(tmp_path, "badtype", small_calib, {})
+    ok, jpg = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))
+    assert ok
+    bad_depths = (
+        np.zeros((48, 64), np.int64),
+        np.zeros((48, 64), np.float32),
+        np.zeros((48, 64, 1), np.uint16),
+    )
+    for bad in bad_depths:
+        with pytest.raises(ValueError, match="2 維 uint16"):
+            w.write_frame(FrameRow(0, 1, 2, 3, 4, 5), jpg.tobytes(), bad)
+        assert not (w.path / "color" / "000000.jpg").exists()
+        assert not (w.path / "depth" / "000000.png").exists()
+        assert (w.path / "frames.csv").read_text().splitlines() == [
+            "idx,color_dev_us,depth_dev_us,color_global_us,depth_global_us,color_sys_us",
+        ]
+    w.close({})

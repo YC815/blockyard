@@ -90,6 +90,8 @@ class SegmentWriter:
 
     def write_frame(self, row: FrameRow, color_jpeg: bytes, depth_mm: np.ndarray) -> int:
         """寫兩個影像檔，成功後才追加 frames.csv 那一行。回傳寫入的位元組數。"""
+        if depth_mm.dtype != np.uint16 or depth_mm.ndim != 2:
+            raise ValueError(f"depth 必須是 2 維 uint16（毫米），拿到 {depth_mm.dtype}、{depth_mm.ndim} 維：幀 {row.idx}")
         self.color_path(row.idx).write_bytes(color_jpeg)
         ok, png = cv2.imencode(".png", depth_mm, [cv2.IMWRITE_PNG_COMPRESSION, 1])
         if not ok:
