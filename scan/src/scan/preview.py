@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import functools
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -23,9 +22,15 @@ WIN_NAME = "scan record"
 @functools.lru_cache(maxsize=8)
 def font(size: int):
     for p in FONT_CANDIDATES:
-        if Path(p).exists():
+        try:
             return ImageFont.truetype(p, size)
-    return ImageFont.load_default()
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
+
+
+def cjk_font_available() -> bool:
+    return getattr(font(24), "path", None) in FONT_CANDIDATES
 
 
 def depth_colormap(depth_mm: np.ndarray, max_mm: int = 6000) -> np.ndarray:
@@ -53,7 +58,7 @@ def compose(color_bgr, depth_mm, lines: list[str], warns: list[Warn], recording:
     for line in lines:
         draw.text((16, y), line, font=font(18), fill=(230, 230, 230))
         y += 30
-    for k, w in enumerate(warns[:5]):
+    for k, w in enumerate(warns):
         x0, y0 = 12, 12 + k * 44
         box = draw.textbbox((x0 + 8, y0 + 4), w.text, font=font(26))
         draw.rectangle((x0, y0, box[2] + 8, box[3] + 6), fill=(180, 0, 0))
@@ -63,6 +68,8 @@ def compose(color_bgr, depth_mm, lines: list[str], warns: list[Warn], recording:
 
 class PreviewWindow:
     def __init__(self) -> None:
+        if not cjk_font_available():
+            print("找不到中文字型（FONT_CANDIDATES 都讀不到），預覽畫面的中文會變成方塊")
         cv2.namedWindow(WIN_NAME, cv2.WINDOW_AUTOSIZE)
 
     def show(self, img: np.ndarray) -> None:
