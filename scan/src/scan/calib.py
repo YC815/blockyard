@@ -43,7 +43,8 @@ class Distortion:
             raise ValueError(f"未知的畸變模型：{self.model}")
 
     def is_zero(self) -> bool:
-        return self.model == "none" or all(c == 0 for c in self.coeffs)
+        # kannala_brandt4 即使係數全 0 也是等距投影，不能當針孔
+        return self.model == "none" or (self.model == "brown_conrady" and all(c == 0 for c in self.coeffs))
 
 
 @dataclass(frozen=True)

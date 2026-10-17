@@ -61,3 +61,38 @@ def test_undistort_maps():
     assert undistort(img, maps).shape == img.shape
     fisheye = undistort_maps(intr, Distortion("kannala_brandt4", (0.01, 0.0, 0.0, 0.0)))
     assert undistort(img, fisheye).shape == img.shape
+
+
+def test_non_uint16_depth_raises():
+    cam = _cam()
+    with pytest.raises(ValueError, match="uint16"):
+        DepthAligner(cam, Extrinsic.identity(), cam.intrinsics)(np.zeros((48, 64), np.float32))
+
+
+def test_kannala_zero_coeffs_is_equidistant_not_pinhole():
+    intr = Intrinsics(64, 48, 50.0, 50.0, 31.5, 23.5)
+    zero_kb = Distortion("kannala_brandt4", (0.0, 0.0, 0.0, 0.0))
+    assert undistort_maps(intr, zero_kb) is not None
+    depth = np.zeros((48, 64), np.uint16)
+    depth[8, 44] = 2000
+    out = DepthAligner(CameraCalib(intr, zero_kb), Extrinsic.identity(), intr)(depth)
+    # 等距投影：r_d = θ = atan(r_u)，故 r_u = tan(r_d)；像素 (44, 8) 應被推到 (45, 7)，針孔則不動
+    x, y = (44 - 31.5) / 50, (8 - 23.5) / 50
+    s = np.tan(np.hypot(x, y)) / np.hypot(x, y)
+    assert np.argwhere(out).tolist() == [[round(50 * y * s + 23.5), round(50 * x * s + 31.5)]]
+
+
+def test_depth_undistortion_is_subpixel_at_wide_angle():
+    # cv2.undistortPoints 預設只迭代 5 次，廣角角落的殘差約 0.3 px；正向再畸變回去應在 0.15 px 內
+    k1 = 0.2
+    cam = CameraCalib(Intrinsics(64, 48, 25.0, 25.0, 31.5, 23.5), Distortion("brown_conrady", (k1,) + (0.0,) * 7))
+    out_intr = cam.intrinsics.scaled(1024, 768)
+    for u, v in [(0, 0), (63, 0), (0, 47), (63, 47)]:
+        depth = np.zeros((48, 64), np.uint16)
+        depth[v, u] = 2000
+        vo, uo = np.argwhere(DepthAligner(cam, Extrinsic.identity(), out_intr)(depth))[0]
+        x, y = (uo - out_intr.cx) / out_intr.fx, (vo - out_intr.cy) / out_intr.fy
+        s = 1 + k1 * (x * x + y * y)  # brown_conrady 正向模型（只有 k1）
+        dx = cam.intrinsics.fx * x * s + cam.intrinsics.cx - u
+        dy = cam.intrinsics.fy * y * s + cam.intrinsics.cy - v
+        assert np.hypot(dx, dy) < 0.15

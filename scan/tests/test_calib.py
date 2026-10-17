@@ -47,3 +47,8 @@ def test_distortion_zero_and_unknown_model():
     assert not Distortion("brown_conrady", (0.1,) + (0.0,) * 7).is_zero()
     with pytest.raises(ValueError):
         Distortion("fisheye624", ())
+
+
+def test_kannala_zero_coeffs_is_not_zero():
+    # 等距投影的 KB 係數全 0 仍然不是針孔
+    assert not Distortion("kannala_brandt4", (0.0,) * 4).is_zero()

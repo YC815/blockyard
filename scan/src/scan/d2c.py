@@ -7,6 +7,9 @@ import numpy as np
 
 from scan.calib import CameraCalib, Distortion, Extrinsic, Intrinsics
 
+# cv2.undistortPoints 預設只迭代 5 次，大畸變時殘差可到 0.3 px
+_UNDISTORT_CRITERIA = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 40, 1e-10)
+
 
 def undistort_maps(intr: Intrinsics, dist: Distortion):
     """cv2.remap 用的 (map1, map2)；沒有畸變回 None。新相機矩陣沿用原本的 K。"""
@@ -39,7 +42,7 @@ class DepthAligner:
             if depth.distortion.model == "kannala_brandt4":
                 und = cv2.fisheye.undistortPoints(pts, i.matrix(), coeffs[:4].reshape(4, 1))
             else:
-                und = cv2.undistortPoints(pts, i.matrix(), coeffs)
+                und = cv2.undistortPoints(pts, i.matrix(), coeffs, None, None, None, _UNDISTORT_CRITERIA)
             xn = und[:, 0, 0].reshape(i.height, i.width)
             yn = und[:, 0, 1].reshape(i.height, i.width)
         self._rays = np.stack([xn.ravel(), yn.ravel(), np.ones(xn.size)], 0)  # 3×N
@@ -51,6 +54,8 @@ class DepthAligner:
     def __call__(self, depth_mm: np.ndarray) -> np.ndarray:
         if depth_mm.shape != self._shape:
             raise ValueError(f"depth 形狀 {depth_mm.shape} 跟校正的 {self._shape} 不一致")
+        if depth_mm.dtype != np.uint16:
+            raise ValueError(f"depth 必須是 uint16 毫米，拿到 {depth_mm.dtype}")
         o = self.out
         out = np.zeros(o.height * o.width, np.uint16)
         flat = depth_mm.ravel()
