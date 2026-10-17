@@ -61,7 +61,7 @@ def test_frame_gap_counting():
 def test_warnings():
     h = Health(HealthConfig(), capacity=100)
     assert h.warnings(0.0) == []
-    h.on_imu(0.0, [], [ImuSample(i, i, 0.0, 0.0, 2.0) for i in range(100)])  # 2 rad/s ≈ 115°/s
+    h.on_imu(1.0, [], [ImuSample(i, i, 0.0, 0.0, 2.0) for i in range(100)])  # 2 rad/s ≈ 115°/s
     h.blur = 10.0
     h.depth_ratio = 0.1
     h.backlog = 80
@@ -73,11 +73,48 @@ def test_warnings():
     assert "drop" not in {w.key for w in h.warnings(10.0)}  # 5 秒內沒有新掉幀就不再警告
 
 
+def test_fast_warning_expires():
+    h = Health()
+    h.on_imu(0.0, [], [ImuSample(i, i, 0.0, 0.0, 2.0) for i in range(100)])  # 2 rad/s ≈ 115°/s
+    assert "fast" in {w.key for w in h.warnings(0.1)}
+    assert "fast" not in {w.key for w in h.warnings(1.0)}  # 0.5 秒窗已過
+    h.on_imu(2.0, [], [ImuSample(i, i, 0.0, 0.0, 0.1) for i in range(100)])  # 0.1 rad/s ≈ 6°/s
+    assert "fast" not in {w.key for w in h.warnings(2.0)}
+
+
 def test_status_lines_mentions_rates():
     h = Health()
     h.on_frame(0.0, 0)
     lines = h.status_lines(0.5)
-    assert any("color" in line for line in lines)
+    assert "影像 1 Hz" in lines[0]
+    assert any("溫度 正常" in line for line in lines)
+    h.thermal = "降頻：CPU 速度上限 70%"
+    assert any("溫度 降頻：CPU 速度上限 70%" in line for line in h.status_lines(0.5))
+
+
+def test_status_lines_values():
+    h = Health()
+    h.on_written(1.0, 20_000_000)  # 2 秒窗內 20 MB → 10 MB/s
+    h.disk_free_gb = 60.0
+    lines = h.status_lines(1.5)
+    assert any("寫入 10.0 MB/s" in line for line in lines)
+    assert any("磁碟 60 GB（約可錄 100 分鐘）" in line for line in lines)
+
+
+def test_status_lines_unknown_values():
+    lines = Health().status_lines(0.0)
+    assert any("磁碟 ?（約可錄 ?）" in line for line in lines)
+
+
+def test_on_preview_sets_blur_and_depth_ratio():
+    rng = np.random.default_rng(2)
+    bgr = rng.integers(0, 255, (360, 640, 3), dtype=np.uint8)
+    depth = np.zeros((48, 64), np.uint16)
+    depth[:24] = 1000  # 上半有效，下半為 0
+    h = Health()
+    h.on_preview(bgr, depth)
+    assert h.blur is not None and h.blur > 0
+    assert h.depth_ratio == pytest.approx(0.5)
 
 
 def test_parse_pmset_batt():
@@ -97,13 +134,64 @@ def test_parse_pmset_therm():
     assert parse_pmset_therm(warn) == "溫度警告（level 2）"
 
 
-def test_system_poller_poll_once(tmp_path, monkeypatch):
-    batt = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t87%; discharging; 5:12 remaining present: true\n"
-    therm = "CPU_Scheduler_Limit \t= 100\nCPU_Available_CPUs \t= 8\nCPU_Speed_Limit \t= 70\n"
-    fixtures = {"batt": batt, "therm": therm}
+BATT_TEXT = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t87%; discharging; 5:12 remaining present: true\n"
+THERM_TEXT = "CPU_Scheduler_Limit \t= 100\nCPU_Available_CPUs \t= 8\nCPU_Speed_Limit \t= 70\n"
+
+
+@pytest.fixture
+def fake_pmset(monkeypatch):
+    fixtures = {"batt": BATT_TEXT, "therm": THERM_TEXT}
     monkeypatch.setattr("scan.health._run", lambda cmd: fixtures[cmd[-1]])
+
+
+def test_system_poller_poll_once(tmp_path, fake_pmset):
     h = Health()
     SystemPoller(h, tmp_path / "missing" / "dir").poll_once()  # 目錄不存在，會往上找到 tmp_path
     assert h.disk_free_gb > 0
     assert h.battery == "87%（用電池）"
     assert h.thermal == "降頻：CPU 速度上限 70%"
+
+
+def test_system_poller_disk_failure_keeps_pmset(tmp_path, fake_pmset, monkeypatch):
+    def broken_disk_usage(path):
+        raise OSError("磁碟讀不到")
+
+    monkeypatch.setattr("scan.health.shutil.disk_usage", broken_disk_usage)
+    h = Health()
+    SystemPoller(h, tmp_path / "missing" / "dir").poll_once()  # 不應拋例外
+    assert h.disk_free_gb is None
+    assert h.battery == "87%（用電池）"
+    assert h.thermal == "降頻：CPU 速度上限 70%"
+
+
+class _FakeStop:
+    """依序回傳 wait() 的結果，取代 threading.Event，讓 _loop 不靠真的 thread 也能跑完。"""
+
+    def __init__(self, answers):
+        self._answers = iter(answers)
+
+    def wait(self, timeout):
+        return next(self._answers)
+
+
+def test_system_poller_loop_survives_exception(tmp_path, caplog):
+    p = SystemPoller(Health(), tmp_path)
+    p._stop = _FakeStop([False, False, True])  # 跑兩輪，第一輪的 poll_once 會拋例外
+    calls = []
+
+    def poll_once():
+        calls.append(None)
+        if len(calls) == 1:
+            raise RuntimeError("第一次失敗")
+
+    p.poll_once = poll_once
+    p._loop()  # 不應拋例外
+    assert len(calls) == 2
+    assert "系統狀態查詢失敗" in caplog.text
+
+
+def test_gyro_window_stays_bounded_without_reads():
+    h = Health()
+    for k in range(2000):  # 10 秒、200 Hz，中間沒有呼叫 warnings／status_lines
+        h.on_imu(k * 0.005, [], [ImuSample(k, k, 0.0, 0.0, 0.1)])
+    assert len(h._gyro_window) <= 101

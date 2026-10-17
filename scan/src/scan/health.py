@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import math
 import re
 import shutil
 import subprocess
@@ -92,6 +94,9 @@ class HealthConfig:
     drop_warn_s: float = 5.0
 
 
+GYRO_WINDOW_S = 0.5  # 轉速取最近這段時間內的陀螺儀樣本平均
+
+
 class Health:
     def __init__(self, cfg: HealthConfig | None = None, capacity: int = 300):
         self.cfg = cfg or HealthConfig()
@@ -110,7 +115,7 @@ class Health:
         self.disk_free_gb: float | None = None
         self.battery: str | None = None
         self.thermal: str | None = None
-        self._gyro_window: deque[ImuSample] = deque(maxlen=100)  # 200 Hz 約 0.5 秒
+        self._gyro_window: deque[tuple[float, float]] = deque()  # (t, 角速度大小 rad/s)，只保留最近 GYRO_WINDOW_S 秒
         self._last_index: int | None = None
         self._last_drop_t = float("-inf")
 
@@ -127,7 +132,8 @@ class Health:
                 self.accel.add(t, len(accel))
             if gyro:
                 self.gyro.add(t, len(gyro))
-                self._gyro_window.extend(gyro)
+                self._gyro_window.extend((t, math.sqrt(s.x * s.x + s.y * s.y + s.z * s.z)) for s in gyro)
+            self._trim_gyro(t)
 
     def on_preview(self, bgr: np.ndarray, depth_mm: np.ndarray) -> None:
         blur, ratio = blur_score(bgr), depth_valid_ratio(depth_mm)
@@ -144,15 +150,22 @@ class Health:
             self.drops += 1
             self._last_drop_t = t
 
-    @property
-    def gyro_rate(self) -> float:
-        return gyro_dps(list(self._gyro_window))
+    def _trim_gyro(self, t: float) -> None:
+        while self._gyro_window and self._gyro_window[0][0] < t - GYRO_WINDOW_S:
+            self._gyro_window.popleft()
+
+    def _gyro_dps(self, t: float) -> float:
+        """呼叫端須持有 self.lock。"""
+        self._trim_gyro(t)
+        if not self._gyro_window:
+            return 0.0
+        return math.degrees(sum(norm for _, norm in self._gyro_window) / len(self._gyro_window))
 
     def warnings(self, t: float) -> list[Warn]:
         c = self.cfg
         out = []
         with self.lock:
-            rate = self.gyro_rate
+            rate = self._gyro_dps(t)
             if rate > c.max_gyro_dps:
                 out.append(Warn("fast", f"轉太快（{rate:.0f}°/s），放慢"))
             if self.blur is not None and self.blur < c.min_blur:
@@ -177,9 +190,9 @@ class Health:
             blur = "?" if self.blur is None else f"{self.blur:.0f}"
             ratio = "?" if self.depth_ratio is None else f"{self.depth_ratio:.0%}"
             return [
-                f"color {self.color.rate(t):.0f} Hz　IMU {self.accel.rate(t):.0f}/{self.gyro.rate(t):.0f} Hz　轉速 {self.gyro_rate:.0f}°/s",
+                f"影像 {self.color.rate(t):.0f} Hz　IMU {self.accel.rate(t):.0f}/{self.gyro.rate(t):.0f} Hz　轉速 {self._gyro_dps(t):.0f}°/s",
                 f"已寫 {self.recorded} 幀　掉幀 {self.drops}　相機缺號 {self.sdk_gaps}　積壓 {self.backlog}/{self.capacity}　寫入 {mbps:.1f} MB/s",
-                f"磁碟 {disk}（約可錄 {minutes}）　電量 {self.battery or '?'}　清晰度 {blur}　有效深度 {ratio}",
+                f"磁碟 {disk}（約可錄 {minutes}）　電量 {self.battery or '?'}　清晰度 {blur}　有效深度 {ratio}　溫度 {self.thermal or '正常'}",
             ]
 
 
@@ -210,13 +223,23 @@ class SystemPoller:
 
     def _loop(self) -> None:
         while not self._stop.wait(self.interval_s):
-            self.poll_once()
+            try:
+                self.poll_once()
+            except Exception:
+                logging.getLogger(__name__).exception("系統狀態查詢失敗")
 
-    def poll_once(self) -> None:
+    def _disk_free_gb(self) -> float:
         path = Path(self.data_dir)
         while not path.exists() and path != path.parent:
             path = path.parent
-        free = shutil.disk_usage(path).free / 1e9
+        return shutil.disk_usage(path).free / 1e9
+
+    def poll_once(self) -> None:
+        try:
+            free: float | None = self._disk_free_gb()
+        except Exception:
+            logging.getLogger(__name__).exception("磁碟查詢失敗")
+            free = None
         battery = parse_pmset_batt(_run(["pmset", "-g", "batt"]))
         thermal = parse_pmset_therm(_run(["pmset", "-g", "therm"]))
         with self.health.lock:
