@@ -2,8 +2,10 @@ import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from scan.cli import main
 from scan.fakecam import FakeCamera
@@ -11,7 +13,7 @@ from scan.frames import CameraError, ImuSample
 from scan.health import Warn
 from scan.owner import chown_back
 from scan.rawfmt import SegmentReader, SegmentWriter
-from scan.record import Beeper, RecordConfig, Recorder, _show, current_warns, preview_images
+from scan.record import Beeper, RecordConfig, Recorder, _loop, _show, current_warns, preview_images
 
 
 def _wait_finished(rec, timeout=5.0):
@@ -43,6 +45,67 @@ class _StubWindow:
 
     def show(self, img):
         self.shown += 1
+
+
+class _CountingCamera(FakeCamera):
+    """記錄 open() 次數；第 fail_on_read 次 read 丟 CameraError（只丟一次）。
+    gate：第 2 次以後的 open()（= 重開）要等它放行才完成，預設放行；clear() 它可以模擬 USB 重新枚舉要一段時間。"""
+
+    def __init__(self, root, fail_on_read=None, close_raises=False, **kw):
+        super().__init__(root, **kw)
+        self.opens = 0
+        self.gate = threading.Event()
+        self.gate.set()
+        self._fail_on_read = fail_on_read
+        self._close_raises = close_raises
+        self._reads = 0
+
+    def close(self):
+        if self._close_raises:
+            raise CameraError("close 失敗")
+
+    def open(self):
+        self.opens += 1
+        if self.opens >= 2:
+            self.gate.wait(30)
+        return super().open()
+
+    def read(self, timeout_ms):
+        self._reads += 1
+        if self._reads == self._fail_on_read:
+            raise CameraError("USB 掉了")
+        return super().read(timeout_ms)
+
+
+class _EndlessCamera(FakeCamera):
+    """播完也不回報 finished（像真相機），讓 _loop 只會被按鍵結束。"""
+
+    @property
+    def finished(self):
+        return False
+
+    @finished.setter
+    def finished(self, value):
+        pass
+
+
+class _ScriptedWindow:
+    """不開真視窗：每次 poll_key 呼叫 script(第幾次) 決定回傳哪個鍵。"""
+
+    def __init__(self, script):
+        self._script = script
+        self._polls = 0
+
+    def show(self, img):
+        pass
+
+    def close(self):
+        pass
+
+    def poll_key(self):
+        time.sleep(0.005)  # 模擬 cv2.waitKey(1)，免得迴圈空轉
+        self._polls += 1
+        return self._script(self._polls)
 
 
 def test_records_full_sequence(tiny_tum, tmp_path):
@@ -153,6 +216,7 @@ def test_writer_exception_does_not_hang(tiny_tum, tmp_path, monkeypatch):
     summary = result[0]
     assert "壞幀" in summary["error"]
     assert len(SegmentReader(Path(summary["path"])).frames) == 2
+    assert summary["frames"] == 2  # frames 是真的寫成功的幀數，壞掉那幀不算
 
 
 # ---- addendum：錯誤與時間要顯示在預覽畫面上 ----
@@ -222,8 +286,166 @@ def test_cli_error_ends_segment_and_exits_1(tiny_tum, tmp_path, monkeypatch, cap
     )
     out = capsys.readouterr().out
     assert rc == 1
-    assert "這段因錯誤停止" in out and "USB 掉了" in out
-    assert len(list(tmp_path.glob("*_x-01"))) == 1  # 錯誤後也有好好收尾（meta.json 有 summary）
+    assert "這段因錯誤停止" in out and "錯誤：相機錯誤：USB 掉了" in out
+    segs = list(tmp_path.glob("*_x-01"))
+    assert len(segs) == 1
+    assert "USB 掉了" in SegmentReader(segs[0]).meta["summary"]["error"]  # 錯誤後有好好收尾：meta.json 有 summary 且帶著錯誤
+    assert "camera_error" in (segs[0] / "events.csv").read_text()  # 相機中斷有記事件
+
+
+# ---- 修正回合 1：錯誤可恢復、相機中斷自動重開並記事件、磁碟滿時正常收尾 ----
+
+
+def test_error_clears_on_new_segment(tiny_tum, tmp_path):
+    rec = Recorder(FakeCamera(tiny_tum), RecordConfig(tmp_path))
+    rec.start()
+    try:
+        rec.fail("寫檔失敗：測試")
+        assert rec.error == "寫檔失敗：測試"
+        rec.begin_segment("b")  # 按空白鍵 = 看過了
+        assert rec.error is None
+        assert rec.errors == ["寫檔失敗：測試"]  # 但這次執行出現過的錯誤還在（結束碼與結尾的「錯誤：」靠它）
+    finally:
+        rec.stop()
+
+
+def test_fail_dedupes_consecutive_errors(tiny_tum, tmp_path):
+    rec = Recorder(FakeCamera(tiny_tum), RecordConfig(tmp_path))
+    for msg in ("a", "a", "b", "a"):
+        rec.fail(msg)
+    assert rec.errors == ["a", "b", "a"] and rec.error == "a"
+
+
+def test_camera_reopens_after_read_error(tiny_tum, tmp_path):
+    cam = _CountingCamera(tiny_tum, fail_on_read=2, speed=50.0)
+    rec = Recorder(cam, RecordConfig(tmp_path))
+    rec.start(segment="t")
+    _wait_finished(rec)
+    summary = rec.stop()
+    assert cam.opens == 2  # 啟動一次 + 讀取中斷後自動重開一次
+    assert summary["frames"] == 3  # 中斷前 1 幀 + 重開後 2 幀，同一段繼續錄
+    events = (Path(summary["path"]) / "events.csv").read_text()
+    assert "camera_error" in events and "camera_reopen" in events
+    assert any("USB 掉了" in e for e in rec.errors)
+
+
+def test_imu_write_error_is_not_a_camera_error(tiny_tum, tmp_path, monkeypatch):
+    def full(self, kind, samples):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(SegmentWriter, "write_imu", full)
+    cam = _CountingCamera(tiny_tum, speed=50.0)
+    rec = Recorder(cam, RecordConfig(tmp_path))
+    rec.start(segment="t")
+    _wait_finished(rec)
+    summary = rec.stop()
+    assert summary["frames"] == 3  # IMU 寫不進去，影像幀照樣進佇列、寫完
+    assert cam.opens == 1  # 寫檔問題不是相機問題：不能去重開相機
+    assert rec.errors == ["寫檔失敗：[Errno 28] No space left on device"]
+
+
+def test_stop_survives_disk_full_on_close(tiny_tum, tmp_path, monkeypatch):
+    def full(self, summary):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(SegmentWriter, "close", full)
+    rec = Recorder(FakeCamera(tiny_tum, speed=50.0), RecordConfig(tmp_path))
+    rec.start(segment="t")
+    _wait_finished(rec)
+    threads = list(rec._threads)
+    summary = rec.stop()
+    assert "寫檔失敗" in summary["error"]
+    assert not any(t.is_alive() for t in threads)  # 收尾寫檔失敗也要把相機、寫檔執行緒關乾淨
+    second = []
+    t = threading.Thread(target=lambda: second.append(rec.stop()), daemon=True)
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive(), "第二次 stop() 卡住了"
+    assert second == [None]
+
+
+def test_stop_shuts_down_even_if_end_segment_raises(tiny_tum, tmp_path, monkeypatch):
+    rec = Recorder(FakeCamera(tiny_tum, speed=50.0), RecordConfig(tmp_path))
+    rec.start()
+    threads = list(rec._threads)
+
+    def boom():
+        raise RuntimeError("意料之外")
+
+    monkeypatch.setattr(rec, "end_segment", boom)
+    with pytest.raises(RuntimeError):  # 例外照樣往外丟，但執行緒一定要先關掉
+        rec.stop()
+    assert not any(t.is_alive() for t in threads)
+
+
+def test_camera_close_failure_never_blocks_reopen_or_stop(tiny_tum, tmp_path):
+    cam = _CountingCamera(tiny_tum, fail_on_read=2, close_raises=True, speed=50.0)  # 裝置掉了之後 close() 本身也會丟例外
+    rec = Recorder(cam, RecordConfig(tmp_path))
+    rec.start(segment="t")
+    _wait_finished(rec)
+    summary = rec.stop()  # stop() 裡的 cam.close() 也會丟，但不能讓 stop() 丟出來
+    assert cam.opens == 2 and summary["frames"] == 3  # close 失敗不影響重開
+    assert any("相機關閉失敗" in e for e in rec.errors)
+
+
+def test_loop_recovers_after_camera_error(tiny_tum, tmp_path, monkeypatch):
+    cam = _CountingCamera(tiny_tum, fail_on_read=2, speed=5.0)
+    cam.gate.clear()  # 重開要等操作員按了空白鍵、新的一段開始之後才完成，免得測試靠運氣
+    rec = Recorder(cam, RecordConfig(tmp_path))
+    stage = [0]
+
+    def script(n):
+        if stage[0] == 0 and rec.error and not rec.recording:
+            stage[0] = 1
+            return "toggle"  # 操作員看到紅框，按空白鍵
+        if stage[0] == 1:  # _loop 已經處理完 toggle（新的一段開始了）
+            stage[0] = 2
+            cam.gate.set()  # 相機這時才「插回來」
+        return None
+
+    monkeypatch.setattr("scan.preview.PreviewWindow", lambda: _ScriptedWindow(script))
+    monkeypatch.setattr("scan.record._afplay", lambda: None)  # 靜音
+    rec.start(segment="s-01")
+    summaries = []
+    args = SimpleNamespace(no_preview=False, seconds=None, out=tmp_path)
+    _loop(args, rec, rec.health, threading.Event(), iter(["s-02"]).__next__, summaries)
+    got = [s for s in summaries if s is not None]
+    assert [Path(s["path"]).name.split("_", 1)[1] for s in got] == ["s-01", "s-02"]
+    assert "USB 掉了" in got[0]["error"]  # 第一段因錯誤結束
+    assert got[1]["frames"] >= 1 and got[1]["error"] is None  # 按空白鍵後新的一段活得下去、而且不帶舊錯誤
+    assert cam.opens == 2
+
+
+def test_loop_survives_begin_segment_failure(tiny_tum, tmp_path, monkeypatch):
+    def full(self, *a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(SegmentWriter, "event", full)  # begin 事件寫不進去 = 這段開不起來
+    monkeypatch.setattr(
+        "scan.preview.PreviewWindow", lambda: _ScriptedWindow(lambda n: {1: "toggle", 3: "quit"}.get(n))
+    )
+    monkeypatch.setattr("scan.record._afplay", lambda: None)
+    rec = Recorder(_EndlessCamera(tiny_tum, speed=1.0), RecordConfig(tmp_path))
+    rec.start()
+    summaries = []
+    args = SimpleNamespace(no_preview=False, seconds=None, out=tmp_path)
+    _loop(args, rec, rec.health, threading.Event(), iter(["b-01"]).__next__, summaries)  # 不能丟例外
+    assert rec.errors == ["開不了新的一段：[Errno 28] No space left on device"]
+    assert summaries == [None]  # 開段失敗後維持待機：沒有任何一段被開起來
+
+
+def test_cli_exits_2_when_output_folder_unusable(tiny_tum, tmp_path, monkeypatch, capsys):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("我是檔案，不是資料夾")
+    rc = main(["record", "--fake", str(tiny_tum), "--out", str(blocker / "sub"), "--no-preview"])
+    assert rc == 2 and "開不了輸出資料夾" in capsys.readouterr().out
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("scan.record.SegmentWriter", full)
+    rc = main(["record", "--fake", str(tiny_tum), "--out", str(tmp_path / "out"), "--auto-start", "--no-preview"])
+    assert rc == 2 and "開不了輸出資料夾" in capsys.readouterr().out
 
 
 # ---- owner.chown_back：只有 sudo 跑才會動作，平常測試碰不到 ----

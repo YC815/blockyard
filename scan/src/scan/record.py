@@ -40,13 +40,17 @@ class Recorder:
         self.cfg = cfg
         self.health = health or Health()
         self.health.capacity = cfg.queue_frames
-        self.error: str | None = None
+        self.error: str | None = None  # 還沒被看過的錯誤（預覽紅框）；開新的一段（按空白鍵）就算看過，會清掉
+        self.errors: list[str] = []  # 這次執行出現過的每個錯誤（連續相同的只記一次）：結束碼與結尾的「錯誤：」靠它
+        self._error_lock = threading.Lock()
         self._queue: queue.Queue = queue.Queue(maxsize=cfg.queue_frames)
         self._seg: SegmentWriter | None = None
         self._seg_name: str | None = None
         self._seg_lock = threading.Lock()
         self._next_idx = 0
+        # 每一段自己一份，佇列裡的幀帶著它：frames 由寫檔執行緒在寫成功後累加（要拿 _stats_lock），drops 由相機執行緒累加
         self._seg_stats = {"frames": 0, "drops": 0}
+        self._stats_lock = threading.Lock()
         self._seg_t0 = 0.0
         self._latest: FrameBundle | None = None
         self._stop = threading.Event()
@@ -68,16 +72,28 @@ class Recorder:
             t.start()
 
     def stop(self) -> dict | None:
-        summary = self.end_segment()
-        self._stop.set()
-        if self._threads:
-            self._threads[0].join(timeout=3)
-            for _ in self._threads[1:]:
-                self._queue.put(None)
-            for t in self._threads[1:]:
-                t.join(timeout=10)
-        self.cam.close()
-        return summary
+        try:
+            return self.end_segment()
+        finally:  # 收尾就算出錯，執行緒與相機也一定要關；第二次呼叫沒有執行緒可關，直接回 None
+            self._stop.set()
+            threads, self._threads = self._threads, []
+            if threads:
+                threads[0].join(timeout=3)
+                for _ in threads[1:]:
+                    self._queue.put(None)
+                for t in threads[1:]:
+                    t.join(timeout=10)
+            try:
+                self.cam.close()
+            except Exception as e:
+                self.fail(f"相機關閉失敗：{e}")
+
+    def fail(self, msg: str) -> None:
+        """通報錯誤：error 是預覽紅框（開新的一段就算看過），errors 是整次執行的紀錄（連續相同的只記一次）。"""
+        with self._error_lock:
+            self.error = msg
+            if not self.errors or self.errors[-1] != msg:
+                self.errors.append(msg)
 
     @property
     def recording(self) -> str | None:
@@ -102,46 +118,61 @@ class Recorder:
         with self._seg_lock:
             if self._seg is not None:
                 raise RuntimeError("已經在錄了")
+            self.error = None  # 按空白鍵 = 看過了；問題還在的話，相機／寫檔執行緒會再報一次，_loop 就會再結束這一段
             meta = {"device": asdict(self.info), "settings": self.settings, "tool": TOOL_VERSION}
-            self._seg = SegmentWriter(self.cfg.out_root, name, self.calib, meta)
-            self._seg_name = name
+            seg = SegmentWriter(self.cfg.out_root, name, self.calib, meta)
+            seg.event(now_us(), "begin", name)  # 先寫完 begin 才公開這一段：中途失敗（磁碟滿了）時 Recorder 維持待機
             self._next_idx = 0
             self._seg_stats = {"frames": 0, "drops": 0}
             self._seg_t0 = time.monotonic()
-            self._seg.event(now_us(), "begin", name)
-            return self._seg.path
+            self._seg, self._seg_name = seg, name
+            return seg.path
 
     def end_segment(self) -> dict | None:
         with self._seg_lock:
-            seg, self._seg, self._seg_name = self._seg, None, None
-            stats = dict(self._seg_stats)
+            seg, stats = self._seg, self._seg_stats
+            self._seg, self._seg_name = None, None
+            seconds = round(time.monotonic() - self._seg_t0, 2)  # 錄影時間，不含下面等寫檔排空的時間
         if seg is None:
             return None
         self._queue.join()  # 等這段排隊中的幀寫完
-        summary = {
-            **stats,
-            "seconds": round(time.monotonic() - self._seg_t0, 2),
-            "error": self.error,
-            "path": str(seg.path),
-        }
-        seg.event(now_us(), "end")
-        seg.close(summary)
+        with self._stats_lock:
+            written = dict(stats)
+        summary = {**written, "seconds": seconds, "error": self.error, "path": str(seg.path)}
+        try:
+            seg.event(now_us(), "end")
+        except OSError as e:  # 磁碟滿了：收尾寫不進去也要把這段關乾淨，錯誤記進 summary，不往外丟
+            self.fail(f"寫檔失敗：{e}")
+        summary["error"] = self.error
+        try:
+            seg.close(summary)
+        except OSError as e:
+            self.fail(f"寫檔失敗：{e}")
+            summary["error"] = self.error
         return summary
 
     def _camera_loop(self) -> None:
         while not self._stop.is_set():
             try:
                 self._camera_step()
-            except Exception as e:  # 相機、IMU 寫檔出錯都不讓執行緒死掉：記下錯誤給畫面顯示，稍等再試
-                self.error = f"相機錯誤：{e}"
+            except Exception as e:  # 其他沒料到的錯誤也不讓執行緒死掉：記下錯誤給畫面顯示，稍等再試
+                self.fail(f"相機錯誤：{e}")
                 self._stop.wait(1.0)
 
     def _camera_step(self) -> None:
-        b = self.cam.read(200)
+        try:
+            b = self.cam.read(200)
+        except Exception as e:
+            self._camera_failed(e)
+            return
         t = time.monotonic()
         if b is not None and self._t0_dev_us is None:
             self._t0_dev_us = b.color.dev_us
-        accel, gyro = self.cam.drain_imu()
+        try:
+            accel, gyro = self.cam.drain_imu()
+        except Exception as e:
+            self._camera_failed(e)
+            return
         accel, gyro = self._filter_imu("accel", accel), self._filter_imu("gyro", gyro)
         self.health.on_imu(t, accel, gyro)
         if b is not None:
@@ -150,20 +181,53 @@ class Recorder:
         with self._seg_lock:
             seg = self._seg
             if seg is not None:
-                seg.write_imu("accel", accel)
-                seg.write_imu("gyro", gyro)
+                try:
+                    seg.write_imu("accel", accel)
+                    seg.write_imu("gyro", gyro)
+                except OSError as e:  # 寫檔問題不是相機問題：只通報，不重開相機，影像幀照常入列
+                    self.fail(f"寫檔失敗：{e}")
                 if b is not None:
                     self._enqueue(seg, b, t)
         self.health.backlog = self._queue.qsize()
 
+    def _camera_failed(self, e: Exception) -> None:
+        """讀取中斷：在目前這段記事件、通報錯誤，然後每秒關掉再重開相機，直到成功或被叫停。"""
+        self._event("camera_error", str(e))  # 先記事件再通報：_loop 看到錯誤才結束這一段，事件一定寫得進去
+        self.fail(f"相機錯誤：{e}")
+        while not self._stop.wait(1.0):
+            try:
+                self.cam.close()
+            except Exception:
+                pass  # 裝置已經掉了，close 失敗不影響重開
+            try:
+                calib, info, settings = self.cam.open()
+            except Exception as e2:
+                self.fail(f"相機重開失敗：{e2}")
+                continue
+            with self._seg_lock:  # begin_segment 也在這把鎖裡讀 calib／info／settings
+                self.calib, self.info, self.settings = calib, info, settings
+            self._t0_dev_us = None  # 重開後裝置時鐘可能從頭算
+            self._last_imu_us = {"accel": -1, "gyro": -1}
+            self._event("camera_reopen")
+            return
+
+    def _event(self, name: str, detail: str = "") -> None:
+        """在目前這段的 events.csv 記一筆；沒在錄就不記，寫失敗也不影響錄影（寫檔錯誤另有人通報）。"""
+        with self._seg_lock:
+            if self._seg is not None:
+                try:
+                    self._seg.event(now_us(), name, detail)
+                except OSError:
+                    pass
+
     def _enqueue(self, seg: SegmentWriter, b: FrameBundle, t: float) -> None:
+        stats = self._seg_stats
         idx = self._next_idx
         self._next_idx += 1
         try:
-            self._queue.put_nowait((seg, idx, b))
-            self._seg_stats["frames"] += 1
+            self._queue.put_nowait((seg, stats, idx, b))
         except queue.Full:
-            self._seg_stats["drops"] += 1
+            stats["drops"] += 1
             self.health.on_drop(t)
 
     def _writer_loop(self) -> None:
@@ -172,12 +236,14 @@ class Recorder:
             try:
                 if item is None:
                     return
-                seg, idx, b = item
+                seg, stats, idx, b = item
                 row = FrameRow(idx, b.color.dev_us, b.depth.dev_us, b.color.global_us, b.depth.global_us, b.color.sys_us)
                 n = seg.write_frame(row, b.color_jpeg, b.depth_mm)
+                with self._stats_lock:
+                    stats["frames"] += 1  # 真的寫成功才算
                 self.health.on_written(time.monotonic(), n)
             except Exception as e:  # 壞一幀不能讓寫檔執行緒死掉，否則 end_segment() 的 join() 和 stop() 的 put() 會永遠卡住
-                self.error = f"寫檔失敗：{e}"
+                self.fail(f"寫檔失敗：{e}")
             finally:
                 self._queue.task_done()
 
@@ -261,7 +327,11 @@ def make_camera(args) -> Camera:
 
 
 def run(args) -> int:
-    args.out.mkdir(parents=True, exist_ok=True)
+    try:
+        args.out.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"開不了輸出資料夾：{e}")
+        return 2
     try:
         cam = make_camera(args)
     except CameraError as e:
@@ -285,6 +355,9 @@ def run(args) -> int:
         except CameraError as e:
             print(f"相機開不起來：{e}")
             return 2
+        except OSError as e:  # 第一段開不起來（資料夾沒權限、磁碟滿了）
+            print(f"開不了輸出資料夾：{e}")
+            return 2
         if rec.recording:
             print(f"開始錄：{rec.recording}")
         _loop(args, rec, health, stop, next_name, summaries)
@@ -294,9 +367,9 @@ def run(args) -> int:
         chown_back(args.out)
     for s in filter(None, summaries):
         print(f"完成：{s['path']}（{s['frames']} 幀、掉 {s['drops']} 幀、{s['seconds']} 秒）")
-    if rec.error:
-        print(f"錯誤：{rec.error}")
-    return 1 if rec.error else 0
+    for e in rec.errors:
+        print(f"錯誤：{e}")
+    return 1 if rec.errors else 0
 
 
 def _loop(args, rec: Recorder, health: Health, stop: threading.Event, next_name, summaries: list) -> None:
@@ -331,7 +404,10 @@ def _loop(args, rec: Recorder, health: Health, stop: threading.Event, next_name,
                 if rec.recording:
                     summaries.append(rec.end_segment())
                 else:
-                    print(f"開始錄：{rec.begin_segment(next_name())}")
+                    try:
+                        print(f"開始錄：{rec.begin_segment(next_name())}")
+                    except OSError as e:  # 開不了新的一段（磁碟滿了）：維持待機，錯誤顯示在畫面上
+                        rec.fail(f"開不了新的一段：{e}")
     finally:
         summaries.append(rec.stop())
         poller.stop()
