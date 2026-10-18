@@ -27,14 +27,13 @@ def needs_sudo() -> bool:
 
 
 def hint() -> str:
-    return f"（{SUDO_HINT}）" if needs_sudo() else f"（{BUSY_HINT}）"
+    return f"（{SUDO_HINT}）" if needs_sudo() else f"（確認：USB3 線直插 Mac、{BUSY_HINT}）"
 
 
 def translation_m(t) -> tuple[float, float, float]:
-    """SDK 外參平移的單位是毫米。保險起見：長度 > 1 就當毫米（相機內感測器間距不可能超過 1 m）。"""
-    v = np.asarray(t, dtype=np.float64).reshape(3)
-    if np.linalg.norm(v) > 1.0:
-        v = v / 1000.0
+    """SDK 外參平移的單位永遠是毫米（官方範例 04_camera_calibration.py），一律除以 1000。
+    不用長度猜單位：猜錯（例如 0.5 mm 被當成 0.5 m）不會有人發現。"""
+    v = np.asarray(t, dtype=np.float64).reshape(3) / 1000.0
     return (float(v[0]), float(v[1]), float(v[2]))
 
 
@@ -69,6 +68,19 @@ def video_profiles(profile_list) -> list[str]:
     for i in range(len(profile_list)):
         try:
             out.append(describe(profile_list[i]))
+        except Exception:
+            continue
+    return out
+
+
+def rgb_profiles(profile_list) -> list[str]:
+    """RGB 格式的 profile，例如 ['640x480@30', '1280x720@30']。RTAB-Map 的 Orbbec 驅動要的是 RGB，MJPG 不行。"""
+    out = []
+    for i in range(len(profile_list)):
+        try:
+            v = profile_list[i].as_video_stream_profile()
+            if getattr(v.get_format(), "name", None) == "RGB":
+                out.append(f"{v.get_width()}x{v.get_height()}@{v.get_fps()}")
         except Exception:
             continue
     return out
@@ -156,7 +168,9 @@ class OrbbecCamera:
             self._imu_profiles: dict = {}
             self._accel: list[ImuSample] = []
             self._gyro: list[ImuSample] = []
+            self._imu_error: str | None = None  # IMU callback 遇到的第一個錯誤（文字）
         self.finished = False  # 真相機永遠不會播完
+        self.skip_reason: str | None = None  # 最近一次因為格式不對或資料不完整而跳過的幀，原因是什麼
 
     def open(self) -> tuple[Calib, DeviceInfo, dict]:
         self._reset_state()
@@ -165,6 +179,19 @@ class OrbbecCamera:
             dev = self._pipeline.get_device()
         except Exception as e:
             raise CameraError(f"找不到相機或開不起來：{e}{hint()}") from e
+        try:
+            return self._open_device(dev)
+        except CameraError:
+            self.close()
+            raise
+        except Exception as e:
+            # SDK 的 OBError 繼承 Exception、不是 RuntimeError。漏出去的話 scan record 會印 traceback、沒有
+            # 「要 root／USB3／被佔用」的提示，而且已經開了的 pipeline 會一直開著。所以 get_device() 之後
+            # 的任何失敗都收成 CameraError，並把開了的都關掉。
+            self.close()
+            raise CameraError(f"串流開不起來：{e}{hint()}") from e
+
+    def _open_device(self, dev) -> tuple[Calib, DeviceInfo, dict]:
         settings: dict = {}
         try:
             dev.timer_sync_with_host()
@@ -189,10 +216,7 @@ class OrbbecCamera:
         config.enable_stream(color_p)
         config.enable_stream(depth_p)
         config.set_frame_aggregate_output_mode(ob.OBFrameAggregateOutputMode.FULL_FRAME_REQUIRE)
-        try:
-            self._pipeline.start(config)
-        except Exception as e:
-            raise CameraError(f"串流開不起來：{e}{hint()}") from e
+        self._pipeline.start(config)
 
         accel_ext = gyro_ext = None
         if self.imu:
@@ -233,23 +257,37 @@ class OrbbecCamera:
             accel = to_extrinsic(self._imu_profiles["accel"].get_extrinsic_to(color_p))
             gyro = to_extrinsic(self._imu_profiles["gyro"].get_extrinsic_to(color_p))
         except Exception as e:
-            settings["imu"] = f"有開但拿不到外參：{e}"
+            reason = f"有開但拿不到外參：{e}"
+            if self._imu_error:  # 樣本一筆都進不來，多半是 callback 裡出錯：把第一個錯誤帶出去
+                reason += f"（IMU callback 的第一個錯誤：{self._imu_error}）"
+            settings["imu"] = reason
             return None, None
         settings["imu"] = "ok"
         return accel, gyro
 
     def _on_imu(self, frames) -> None:
-        """SDK 的執行緒會呼叫這裡。例外不能丟回去（可能讓整個行程 abort），壞掉的樣本直接丟掉。"""
+        """SDK 的執行緒會呼叫這裡。例外不能丟回去（可能讓整個行程 abort）：壞掉的樣本直接丟掉，
+        第一個錯誤的文字留在 _imu_error，開串流時拿不到 IMU 外參就接在 settings["imu"] 後面。"""
         if frames is None:
             return
         try:
             fs = frames if hasattr(frames, "get_accel_frame") else frames.as_frame_set()
-            got = (("accel", fs.get_accel_frame()), ("gyro", fs.get_gyro_frame()))
-        except Exception:
+        except Exception as e:
+            self._note_imu_error(e)
             return
-        for kind, f in got:
+        for kind, getter in (("accel", "get_accel_frame"), ("gyro", "get_gyro_frame")):
+            try:  # accel 與 gyro 各自取：一個壞了，另一個的樣本照收
+                f = getattr(fs, getter)()
+            except Exception as e:
+                self._note_imu_error(e)
+                continue
             if f is not None:
                 self._store_imu(kind, f)
+
+    def _note_imu_error(self, e: Exception) -> None:
+        with self._imu_lock:
+            if self._imu_error is None:
+                self._imu_error = str(e) or type(e).__name__
 
     def _store_imu(self, kind: str, f) -> None:
         try:
@@ -259,7 +297,8 @@ class OrbbecCamera:
             except Exception:
                 g = 0
             sample = ImuSample(int(f.get_timestamp_us()), g, float(f.get_x()), float(f.get_y()), float(f.get_z()))
-        except Exception:
+        except Exception as e:
+            self._note_imu_error(e)
             return
         with self._imu_lock:  # 緩衝要進鎖之後才取：drain_imu() 會把整個 list 換掉，鎖外取到的是已經交出去的舊 list
             if profile is not None:
@@ -275,13 +314,24 @@ class OrbbecCamera:
         except Exception as e:
             raise CameraError(f"讀取失敗：{e}") from e
         if frames is None:
-            return None
+            return None  # 逾時：正常的，不算跳過
+        # 格式不對或資料不完整的幀：記下原因、當作沒有這一幀。丟例外的話錄影程式會把它當相機中斷而 close()／open()
         color, depth = frames.get_color_frame(), frames.get_depth_frame()
-        if color is None or depth is None or color.get_format() != ob.OBFormat.MJPG:
+        if color is None or depth is None:
+            self.skip_reason = f"frameset 缺 {'color' if color is None else 'depth'} 幀"
+            return None
+        fmt = color.get_format()
+        if fmt != ob.OBFormat.MJPG:
+            self.skip_reason = f"color 格式是 {getattr(fmt, 'name', fmt)}，不是 MJPG"
+            return None
+        w, h = depth.get_width(), depth.get_height()
+        data = depth.get_data()
+        need = w * h * 2
+        if data.nbytes < need:
+            self.skip_reason = f"depth 資料長度 {data.nbytes}，應為 {need}"
             return None
         jpeg = bytes(color.get_data()[: color.get_data_size()])
-        w, h = depth.get_width(), depth.get_height()
-        raw = np.frombuffer(depth.get_data(), dtype=np.uint16)[: w * h].reshape(h, w)
+        raw = np.frombuffer(data[:need], dtype=np.uint16).reshape(h, w)
         scale = float(depth.get_depth_scale())
         depth_mm = raw.copy() if scale == 1.0 else np.clip(np.round(raw * scale), 0, 65535).astype(np.uint16)
         return FrameBundle(int(color.get_index()), jpeg, depth_mm, stamp(color), stamp(depth))

@@ -87,6 +87,7 @@ def check_device(ctx: Ctx) -> str:
         "connection": i.get_connection_type(),
         "pid": hex(i.get_pid()),
     }
+    ctx.report["device"] = d  # 先記下來：後面列 profile 失敗的話，部分報告也要認得出是哪一台
     color_list = p.get_stream_profile_list(ob.OBSensorType.COLOR_SENSOR)
     depth_list = p.get_stream_profile_list(ob.OBSensorType.DEPTH_SENSOR)
     hw = {}
@@ -96,10 +97,11 @@ def check_device(ctx: Ctx) -> str:
             hw[fmt.name] = orbbec.video_profiles(p.get_d2c_depth_profile_list(cp, ob.OBAlignMode.HW_MODE))
         except Exception as e:
             hw[fmt.name] = f"沒有：{e}"
+    rgb = orbbec.rgb_profiles(color_list)
     ctx.report.update(
-        device=d,
         profiles={"color": orbbec.video_profiles(color_list), "depth": orbbec.video_profiles(depth_list)},
         hw_d2c_color_640x480=hw,
+        rgb_profiles=rgb,
         presets=orbbec.presets(dev),
         color_ae_max=orbbec.color_ae_max(dev),
     )
@@ -107,7 +109,8 @@ def check_device(ctx: Ctx) -> str:
     if not d["connection"].upper().startswith("USB3"):
         raise CheckFailed(f"連線是 {d['connection']}，要 USB3（換線或換孔）")
     note = "（韌體低於 1.2.20，建議更新）" if _firmware_tuple(d["firmware"]) < (1, 2, 20) else ""
-    return f"{d['name']}，序號 {d['serial']}，韌體 {d['firmware']}{note}，{d['connection']}"
+    rgb_text = f"有（{', '.join(rgb)}）" if rgb else "沒有"  # RTAB-Map 的 Orbbec 驅動要 RGB
+    return f"{d['name']}，序號 {d['serial']}，韌體 {d['firmware']}{note}，{d['connection']}，RTAB-Map 要的 RGB：{rgb_text}"
 
 
 def check_stream(ctx: Ctx) -> str:
@@ -124,7 +127,7 @@ def check_stream(ctx: Ctx) -> str:
     ctx.report["stream_settings"] = settings
     t0 = time.monotonic()
     n = accel = gyro = backwards = 0
-    prev = None
+    prev = first_dev = None
     gaps_ms = []
     while time.monotonic() - t0 < ctx.seconds:
         b = cam.read(500)
@@ -136,12 +139,16 @@ def check_stream(ctx: Ctx) -> str:
             continue
         n += 1
         ctx.last = b
+        if first_dev is None:
+            first_dev = b.color.dev_us
         if prev is not None and b.color.dev_us <= prev:
             backwards += 1
         prev = b.color.dev_us
         gaps_ms.append(abs(b.color.dev_us - b.depth.dev_us) / 1000)
     elapsed = max(time.monotonic() - t0, 1e-6)
-    fps = n / elapsed
+    # fps 用裝置時間戳算：用牆鐘的話，第一幀之前的啟動延遲（真相機約 1–2 秒）也算進去，30 fps 會被誤判成 24 fps
+    span_s = (prev - first_dev) / 1e6 if n >= 2 else 0.0
+    fps = (n - 1) / span_s if span_s > 0 else 0.0
     ctx.report["stream"] = {
         "frames": n,
         "seconds": round(elapsed, 2),
@@ -152,7 +159,8 @@ def check_stream(ctx: Ctx) -> str:
         "timestamp_backwards": backwards,
     }
     if n == 0:
-        raise CheckFailed(f"{ctx.seconds:.0f} 秒內沒拿到任何完整幀")
+        reason = getattr(cam, "skip_reason", None)  # 相機有跳過格式不對的幀就說原因
+        raise CheckFailed(f"{ctx.seconds:.0f} 秒內沒拿到任何完整幀" + (f"（{reason}）" if reason else ""))
     if backwards:
         raise CheckFailed(f"時間戳倒退 {backwards} 次")
     if not ctx.fake and fps < 25:
@@ -256,6 +264,8 @@ def save_partial_report(ctx: Ctx) -> None:
 def run(args) -> int:
     ctx = Ctx(out=args.out, fake=args.fake, seconds=args.seconds, write_test_mb=args.write_test_mb)
     ctx.out.mkdir(parents=True, exist_ok=True)
+    for stale in ("doctor.png", "device.json"):  # 上一次的結果不能跟這一次的混在一起（例如這次只有部分報告，卻放著舊快照）
+        (ctx.out / stale).unlink(missing_ok=True)
     try:
         ok = run_checks(FAKE_CHECKS if args.fake else REAL_CHECKS, ctx)
         if not ok and ctx.report:

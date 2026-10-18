@@ -31,7 +31,11 @@ def run(args) -> int:
             print(e)
             return 2
     if args.ae_max_ratio:
-        print("已設定曝光上限：", orbbec.set_color_ae_max(dev, args.ae_max_ratio))
+        r = orbbec.set_color_ae_max(dev, args.ae_max_ratio)
+        if "set" not in r:  # 不支援、唯讀、或設定時丟了例外：不能印成「已設定」
+            print("曝光上限沒設成功：", r)
+            return 2
+        print("已設定曝光上限：", r)
     print("曝光上限：", orbbec.color_ae_max(dev))
     print("depth preset：", orbbec.presets(dev))
     return 0

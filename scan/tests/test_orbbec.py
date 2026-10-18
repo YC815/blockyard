@@ -25,9 +25,15 @@ from scan.rawfmt import SegmentReader
 from scan.record import RecordConfig, Recorder
 
 
+class FakeOBError(Exception):
+    """真的 pyorbbecsdk.OBError 繼承 Exception（.pyi 2544），不是 RuntimeError；CameraError 才是 RuntimeError。
+    假 SDK 丟 RuntimeError 會把「只接 CameraError／RuntimeError」這一類 bug 藏起來。"""
+
+
 def test_translation_m_converts_millimetres():
+    # SDK 外參的平移永遠是毫米（官方 04_camera_calibration.py）：不用長度猜單位，0.5 mm 就是 0.0005 m
     assert translation_m([15.0, 0.0, 0.0]) == pytest.approx((0.015, 0.0, 0.0))
-    assert translation_m([0.015, 0.0, 0.0]) == pytest.approx((0.015, 0.0, 0.0))
+    assert translation_m([0.5, 0.0, 0.0]) == pytest.approx((0.0005, 0.0, 0.0))
 
 
 def test_to_extrinsic():
@@ -135,7 +141,7 @@ def test_set_color_ae_max_clamps_to_the_device_range(ae_sdk):
 
 
 def test_set_color_ae_max_failure_does_not_raise(ae_sdk):
-    dev, _ = _ae_device(set_error=RuntimeError("唯讀"))
+    dev, _ = _ae_device(set_error=FakeOBError("唯讀"))
     r = orbbec.set_color_ae_max(dev, 0.3)  # 設定失敗不能讓錄影開不起來
     assert r["error"] == "唯讀"
     assert r["supported"] is True
@@ -152,7 +158,7 @@ def test_ae_max_reports_unsupported_when_the_property_is_missing_or_read_only(ae
 def test_color_ae_max_read_failure_is_reported_not_raised(ae_sdk):
     # 這個值只是記進 meta.json 的資訊，讀不到不能讓錄影開不起來
     def boom(pid):
-        raise RuntimeError("usb 掉了")
+        raise FakeOBError("usb 掉了")
 
     dev = SimpleNamespace(is_property_supported=lambda pid, perm: True, get_int_property_range=boom)
     assert orbbec.color_ae_max(dev) == {"error": "usb 掉了"}
@@ -163,7 +169,7 @@ def test_presets_lists_names_and_reports_errors():
     assert orbbec.presets(dev) == {"available": ["Default", "High Accuracy"], "current": "Default"}
 
     def boom():
-        raise RuntimeError("不支援")
+        raise FakeOBError("不支援")
 
     assert orbbec.presets(SimpleNamespace(get_available_preset_list=boom)) == {"error": "不支援"}
 
@@ -178,11 +184,14 @@ def test_reset_state_clears_leftovers(monkeypatch):
     cam._accel.append(ImuSample(1, 1, 0.0, 0.0, 0.0))
     cam._gyro.append(ImuSample(1, 1, 0.0, 0.0, 0.0))
     cam.finished = True
+    cam.skip_reason = "color 格式是 RGB，不是 MJPG"
+    cam._imu_error = "上一輪的 callback 錯誤"
     cam._reset_state()
     assert cam._imu_profiles == {}
     assert cam._accel == []
     assert cam._gyro == []
     assert cam.finished is False
+    assert cam.skip_reason is None and cam._imu_error is None
 
 
 class _StopRaises:
@@ -191,7 +200,7 @@ class _StopRaises:
 
     def stop(self):
         self.stops += 1
-        raise RuntimeError("device gone")
+        raise FakeOBError("device gone")
 
 
 def test_close_is_idempotent_and_survives_a_lost_device(monkeypatch):
@@ -273,7 +282,7 @@ class FakeProfileList:
         for p in self._profiles:
             if (p.width, p.height, p.fmt, p.fps) == (width, height, fmt, fps):
                 return p
-        raise RuntimeError(f"沒有 {width}x{height}@{fps}")
+        raise FakeOBError(f"沒有 {width}x{height}@{fps}")
 
 
 class FakeDevice:
@@ -541,12 +550,13 @@ class FakeSdk:
                 )
             )
 
-    def frameset(self, index, t_us, *, depth_value=2000, scale=1.0, color_fmt=None, with_depth=True):
+    def frameset(self, index, t_us, *, depth_value=2000, scale=1.0, color_fmt=None, with_depth=True, depth_short_by=0):
         jpeg = _jpeg(1280, 720)
         padded = np.frombuffer(jpeg + b"\0" * 16, np.uint8)  # 真的 buffer 可能比有效資料長，所以要照 get_data_size() 切
         color = FakeVideoFrame(color_fmt or self.OBFormat.MJPG, padded, index, t_us, 1280, 720, data_size=len(jpeg))
         raw = np.full((480, 848), depth_value, np.uint16)
-        depth = FakeVideoFrame(self.OBFormat.Y16, raw.view(np.uint8).ravel(), index, t_us + 4000, 848, 480, scale)
+        data = raw.view(np.uint8).ravel()[: raw.nbytes - depth_short_by]  # 太短的 buffer：宣告 848x480，實際少 depth_short_by 位元組
+        depth = FakeVideoFrame(self.OBFormat.Y16, data, index, t_us + 4000, 848, 480, scale)
         return FakeFrameSet(color, depth if with_depth else None)
 
 
@@ -626,18 +636,19 @@ def test_reopen_after_close_takes_imu_extrinsics_from_the_new_session(sdk):
 
 
 def test_open_wraps_preset_failure_in_camera_error(sdk):
-    sdk.device.load_preset_error = RuntimeError("bad preset")
+    sdk.device.load_preset_error = FakeOBError("bad preset")
     cam = orbbec.OrbbecCamera(preset="Nope")
     with pytest.raises(CameraError) as e:
         cam.open()
     assert str(e.value) == "載入 depth preset「Nope」失敗：bad preset；可用：['Default', 'High Accuracy']"
-    assert isinstance(e.value.__cause__, RuntimeError)
+    assert isinstance(e.value.__cause__, FakeOBError)
     assert all(p.config is None for p in sdk.pipelines)  # 還沒開串流
+    assert all(p.stops == 1 for p in sdk.pipelines)  # 失敗了就把已建的 pipeline 收掉
 
 
 def test_open_tolerates_timestamp_sync_problems(sdk):
-    sdk.device.timer_sync_error = RuntimeError("不支援")  # 同步失敗只是少了對時，不影響錄影
-    sdk.device.global_ts_error = RuntimeError("busy")
+    sdk.device.timer_sync_error = FakeOBError("不支援")  # 同步失敗只是少了對時，不影響錄影
+    sdk.device.global_ts_error = FakeOBError("busy")
     _, _, settings = orbbec.OrbbecCamera().open()
     assert settings["global_timestamp"] == "失敗：busy"
 
@@ -647,7 +658,7 @@ def test_open_tolerates_timestamp_sync_problems(sdk):
 
 
 def test_open_continues_when_the_exposure_cannot_be_set(sdk):
-    sdk.device.set_error = RuntimeError("唯讀")
+    sdk.device.set_error = FakeOBError("唯讀")
     _, _, settings = orbbec.OrbbecCamera(ae_max_ratio=0.3).open()  # 錄影照常，結果記在 settings
     assert settings["color_ae_max"]["error"] == "唯讀"
     assert settings["color_ae_max"]["now"] == 500
@@ -660,13 +671,16 @@ def test_open_records_a_read_only_exposure_property_as_unsupported(sdk):
     assert settings["color_ae_max"] == {"supported": False}
 
 
-@pytest.mark.parametrize("needs_sudo, expected", [(True, "sudo scan/.venv/bin/scan"), (False, "RTAB-Map")])
+@pytest.mark.parametrize(
+    "needs_sudo, expected",
+    [(True, ["sudo scan/.venv/bin/scan"]), (False, ["USB3 線直插 Mac", "RTAB-Map"])],
+)
 def test_open_without_device_raises_camera_error_with_hint(sdk, monkeypatch, needs_sudo, expected):
     monkeypatch.setattr(orbbec, "needs_sudo", lambda: needs_sudo)
-    sdk.pipeline_error = RuntimeError("no device")
+    sdk.pipeline_error = FakeOBError("no device")
     with pytest.raises(CameraError, match="找不到相機或開不起來：no device") as e:
         orbbec.OrbbecCamera().open()
-    assert expected in str(e.value)
+    assert all(x in str(e.value) for x in expected)
 
 
 def test_open_lists_what_the_device_offers_when_the_profile_is_missing(sdk):
@@ -674,16 +688,68 @@ def test_open_lists_what_the_device_offers_when_the_profile_is_missing(sdk):
         orbbec.OrbbecCamera(color=(1920, 1080, 30)).open()
     assert "找不到 1920x1080@30" in str(e.value)
     assert "1280x720 MJPG @30" in str(e.value) and "640x480 YUYV @30" in str(e.value)
+    assert all(p.stops == 1 for p in sdk.pipelines)
 
 
 def test_open_stream_start_failure(sdk):
-    sdk.start_error = RuntimeError("busy")
+    sdk.start_error = FakeOBError("busy")
     with pytest.raises(CameraError, match="串流開不起來：busy"):
         orbbec.OrbbecCamera().open()
+    assert all(p.stops == 1 for p in sdk.pipelines)
+
+
+# I1：SDK 的 OBError 繼承 Exception，不是 RuntimeError。get_device() 之後任何一步丟出來，
+# 都要變成帶提示的 CameraError（scan record 才印得出「要 root／USB3／被佔用」），而且已經開了的 pipeline 都要關掉。
+OPEN_FAILURE_SITES = [
+    (FakePipeline, "get_stream_profile_list"),
+    (FakeConfig, "enable_stream"),
+    (FakeConfig, "set_frame_aggregate_output_mode"),
+    (FakeProfile, "get_intrinsic"),
+    (FakeProfile, "get_distortion"),
+    (FakeProfile, "get_extrinsic_to"),
+    (FakeDevice, "get_device_info"),
+]
+
+
+@pytest.mark.parametrize("cls, method", OPEN_FAILURE_SITES, ids=[m for _, m in OPEN_FAILURE_SITES])
+@pytest.mark.parametrize("needs_sudo, expected", [(True, "sudo scan/.venv/bin/scan"), (False, "USB3 線直插 Mac")])
+def test_open_turns_any_sdk_error_into_a_hinted_camera_error_and_stops_everything(
+    sdk, monkeypatch, cls, method, needs_sudo, expected
+):
+    monkeypatch.setattr(orbbec, "needs_sudo", lambda: needs_sudo)
+
+    def boom(self, *args, **kwargs):
+        raise FakeOBError(f"{method} 失敗")
+
+    monkeypatch.setattr(cls, method, boom)
+    cam = orbbec.OrbbecCamera()
+    with pytest.raises(CameraError) as e:
+        cam.open()
+    assert str(e.value).startswith(f"串流開不起來：{method} 失敗") and expected in str(e.value)
+    assert isinstance(e.value.__cause__, FakeOBError)
+    assert sdk.pipelines and all(p.stops == 1 for p in sdk.pipelines)  # 開了的（影像、IMU）都關了，沒有東西留著跑
+    assert cam._pipeline is None and cam._imu_pipeline is None
+
+
+@pytest.mark.parametrize(
+    "cls, method",
+    [(FakePipeline, "get_stream_profile_list"), (FakeProfile, "get_intrinsic")],  # 串流開之前、開了（含 IMU）之後各一個
+)
+def test_scan_record_exits_2_with_the_hint_when_the_sdk_fails_during_open(sdk, monkeypatch, tmp_path, capsys, cls, method):
+    def boom(self, *args, **kwargs):
+        raise FakeOBError(f"{method}: uvc open failed (color sensor busy)")
+
+    monkeypatch.setattr(cls, method, boom)
+    assert main(["record", "--no-preview", "--seconds", "1", "--out", str(tmp_path)]) == 2
+    out = capsys.readouterr().out
+    assert f"相機開不起來：串流開不起來：{method}: uvc open failed (color sensor busy)" in out
+    assert "USB3 線直插 Mac" in out  # 不是 traceback，有提示
+    assert sdk.pipelines and all(p.stops == 1 for p in sdk.pipelines)
+    assert list(tmp_path.iterdir()) == []  # 沒有留下半成品的段資料夾
 
 
 def test_open_survives_imu_that_wont_start(sdk):
-    sdk.imu_start_error = RuntimeError("busy")
+    sdk.imu_start_error = FakeOBError("busy")
     cam = orbbec.OrbbecCamera()
     calib, _, settings = cam.open()
     assert settings["imu"] == "開不起來：busy"
@@ -699,6 +765,19 @@ def test_open_survives_imu_without_extrinsics(sdk, monkeypatch):
     calib, _, settings = orbbec.OrbbecCamera().open()
     assert settings["imu"].startswith("有開但拿不到外參")
     assert calib.accel_to_color is None and calib.gyro_to_color is None
+
+
+def test_open_says_why_the_imu_extrinsics_are_missing(sdk, monkeypatch):
+    # 樣本每一筆都在 callback 裡出錯、全被丟掉：settings 要帶第一個錯誤的文字，不然週一只看到 KeyError: 'accel'
+    def broken(self):
+        raise FakeOBError("get_x 壞了")
+
+    monkeypatch.setattr(FakeImuFrame, "get_x", broken)
+    ticks = itertools.count(0.0, 0.5)
+    monkeypatch.setattr(orbbec, "time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda s: None))
+    calib, _, settings = orbbec.OrbbecCamera().open()
+    assert settings["imu"].startswith("有開但拿不到外參") and "get_x 壞了" in settings["imu"]
+    assert calib.accel_to_color is None
 
 
 def test_open_without_imu_does_not_touch_it(sdk):
@@ -739,16 +818,41 @@ def test_read_returns_none_for_timeouts_and_unusable_frames(sdk):
     cam = orbbec.OrbbecCamera()
     cam.open()
     assert cam.read(100) is None  # 逾時
+    assert cam.skip_reason is None  # 逾時是正常的，不是「跳過」
     sdk.framesets.append(sdk.frameset(0, 0, with_depth=False))
     assert cam.read(100) is None  # 缺 depth
+    assert cam.skip_reason == "frameset 缺 depth 幀"
     sdk.framesets.append(sdk.frameset(1, 0, color_fmt=sdk.OBFormat.YUYV))
     assert cam.read(100) is None  # 不是 MJPG，不能當 JPEG 存
+    assert cam.skip_reason == "color 格式是 YUYV，不是 MJPG"
+
+
+def test_read_skips_a_non_mjpg_color_frame_and_says_why(sdk):
+    cam = orbbec.OrbbecCamera()
+    cam.open()
+    sdk.framesets.append(sdk.frameset(0, 0, color_fmt=sdk.OBFormat.RGB))
+    assert cam.read(100) is None
+    assert cam.skip_reason == "color 格式是 RGB，不是 MJPG"
+    sdk.framesets.append(sdk.frameset(1, 0))
+    assert cam.read(100).index == 1  # 壞幀不影響後面的好幀
+
+
+def test_read_skips_a_short_depth_buffer_instead_of_raising(sdk):
+    # 少一點資料的 depth 幀以前會在 reshape 丟 ValueError，錄影程式就會把它當相機中斷而 close()／open()
+    cam = orbbec.OrbbecCamera()
+    cam.open()
+    sdk.framesets.append(sdk.frameset(0, 0, depth_short_by=100))
+    assert cam.read(100) is None
+    need = 848 * 480 * 2
+    assert cam.skip_reason == f"depth 資料長度 {need - 100}，應為 {need}"
+    sdk.framesets.append(sdk.frameset(1, 0))
+    assert cam.read(100).index == 1
 
 
 def test_read_failure_becomes_camera_error(sdk):
     cam = orbbec.OrbbecCamera()
     cam.open()
-    sdk.read_error = RuntimeError("usb")
+    sdk.read_error = FakeOBError("usb")
     with pytest.raises(CameraError, match="讀取失敗：usb"):
         cam.read(100)
     with pytest.raises(CameraError):
@@ -776,7 +880,7 @@ def test_imu_callback_without_global_timestamp_uses_zero(monkeypatch):
     f = FakeImuFrame(object(), 1000, 1.0, 2.0, 3.0)
 
     def unsupported():
-        raise RuntimeError("不支援")
+        raise FakeOBError("不支援")
 
     f.get_global_timestamp_us = unsupported
     cam._on_imu(FakeImuSet(accel=f))
@@ -784,7 +888,7 @@ def test_imu_callback_without_global_timestamp_uses_zero(monkeypatch):
 
 
 def _raises():
-    raise RuntimeError("SDK 壞了")
+    raise FakeOBError("SDK 壞了")
 
 
 @pytest.mark.parametrize("what", ["frameset", "value", "profile"])
@@ -807,6 +911,45 @@ def test_imu_callback_never_raises_into_the_sdk_thread(monkeypatch, what):
     assert [s.t_dev_us for s in cam.drain_imu()[0]] == [2000]
 
 
+def test_imu_getters_fail_independently(monkeypatch):
+    monkeypatch.setattr(orbbec, "ob", SimpleNamespace())
+    cam = orbbec.OrbbecCamera()
+    p = object()
+    only_gyro = FakeImuSet(gyro=FakeImuFrame(p, 1000, 1.0, 2.0, 3.0))
+    only_gyro.get_accel_frame = _raises  # accel 的 getter 壞了，gyro 的樣本還是要收
+    cam._on_imu(only_gyro)
+    accel, gyro = cam.drain_imu()
+    assert accel == [] and [s.t_dev_us for s in gyro] == [1000]
+
+    only_accel = FakeImuSet(accel=FakeImuFrame(p, 2000, 1.0, 2.0, 3.0))
+    only_accel.get_gyro_frame = _raises  # 反過來也一樣
+    cam._on_imu(only_accel)
+    accel, gyro = cam.drain_imu()
+    assert [s.t_dev_us for s in accel] == [2000] and gyro == []
+
+
+def test_imu_callback_keeps_the_first_error_text_until_reset(monkeypatch):
+    monkeypatch.setattr(orbbec, "ob", SimpleNamespace())
+    cam = orbbec.OrbbecCamera()
+    assert cam._imu_error is None
+
+    def raiser(text):
+        def boom():
+            raise FakeOBError(text)
+
+        return boom
+
+    first = FakeImuFrame(object(), 1000, 0.0, 0.0, 0.0)
+    first.get_x = raiser("第一個錯誤")
+    second = FakeImuSet(gyro=FakeImuFrame(object(), 2000, 0.0, 0.0, 0.0))
+    second.gyro.get_y = raiser("第二個錯誤")
+    cam._on_imu(FakeImuSet(accel=first))
+    cam._on_imu(second)
+    assert cam._imu_error == "第一個錯誤"  # 留第一個，之後的不蓋掉
+    cam._reset_state()
+    assert cam._imu_error is None
+
+
 def test_imu_buffer_is_capped_and_keeps_the_newest(monkeypatch):
     monkeypatch.setattr(orbbec, "ob", SimpleNamespace())
     monkeypatch.setattr(orbbec, "IMU_BUFFER_MAX", 10)
@@ -820,19 +963,21 @@ def test_imu_buffer_is_capped_and_keeps_the_newest(monkeypatch):
 
 
 def test_imu_samples_arriving_while_drained_are_not_lost(monkeypatch):
-    # 相機執行緒 drain_imu() 剛好卡在 SDK 執行緒取到 frame、還沒進鎖之間：樣本要進新的緩衝，不能丟給已經交出去的舊 list
+    # 相機執行緒的 drain_imu() 剛好卡在 SDK 執行緒「算好樣本」與「進鎖寫入」之間（get_z() 是進鎖前最後一個 getter）：
+    # 樣本要進新的緩衝，不能丟給已經交出去的舊 list
     monkeypatch.setattr(orbbec, "ob", SimpleNamespace())
     cam = orbbec.OrbbecCamera()
 
-    class DrainedMidway(FakeImuSet):
-        def get_gyro_frame(self):
+    class DrainedMidway(FakeImuFrame):
+        def get_z(self):
             cam.drain_imu()
-            return super().get_gyro_frame()
+            return super().get_z()
 
     p = object()
-    cam._on_imu(DrainedMidway(FakeImuFrame(p, 1000, 0.1, 0.2, 0.3), FakeImuFrame(p, 1000, 0.4, 0.5, 0.6)))
-    accel, gyro = cam.drain_imu()
-    assert len(accel) == 1 and len(gyro) == 1
+    for kind in ("accel", "gyro"):  # 一次只放一種：第二個樣本的 drain 會合法地把第一個領走
+        cam._on_imu(FakeImuSet(**{kind: DrainedMidway(p, 1000, 0.1, 0.2, 0.3)}))
+        accel, gyro = cam.drain_imu()
+        assert len(accel if kind == "accel" else gyro) == 1, kind
 
 
 def test_close_stops_both_pipelines_once(sdk):
@@ -859,7 +1004,7 @@ def test_describe_and_pick_profile(sdk):
 
 def test_stamp_falls_back_to_zero_without_global_timestamp():
     def unsupported():
-        raise RuntimeError("不支援")
+        raise FakeOBError("不支援")
 
     f = SimpleNamespace(get_timestamp_us=lambda: 5, get_system_timestamp_us=lambda: 7, get_global_timestamp_us=unsupported)
     assert orbbec.stamp(f) == Stamp(5, 0, 7)
@@ -874,6 +1019,10 @@ def test_needs_sudo_only_on_macos_without_root(monkeypatch, platform, euid, sudo
     assert orbbec.needs_sudo() is sudo
     assert ("sudo scan/.venv/bin/scan" in orbbec.hint()) is sudo
     assert "不要用 sudo uv run" in orbbec.SUDO_HINT
+    if sudo:
+        assert orbbec.hint() == f"（{orbbec.SUDO_HINT}）"
+    else:
+        assert orbbec.hint() == f"（確認：USB3 線直插 Mac、{orbbec.BUSY_HINT}）"
 
 
 # ───────────────────────── scan camset ─────────────────────────
@@ -895,15 +1044,32 @@ def test_camset_without_options_only_shows_the_state(sdk, capsys):
 
 
 def test_camset_preset_failure_prints_the_message_and_returns_2(sdk, capsys):
-    sdk.device.load_preset_error = RuntimeError("bad preset")
+    sdk.device.load_preset_error = FakeOBError("bad preset")
     assert main(["camset", "--preset", "Nope", "--ae-max-ratio", "0.3"]) == 2
     out = capsys.readouterr().out
     assert "載入 depth preset「Nope」失敗：bad preset；可用：['Default', 'High Accuracy']" in out
     assert sdk.device.calls == []  # 預設就失敗，後面的曝光不做
 
 
+def test_camset_exposure_failure_says_so_and_returns_2(sdk, capsys):
+    sdk.device.set_error = FakeOBError("唯讀")
+    assert main(["camset", "--preset", "High Accuracy", "--ae-max-ratio", "0.3"]) == 2
+    out = capsys.readouterr().out
+    assert "曝光上限沒設成功" in out and "唯讀" in out
+    assert "已設定曝光上限" not in out
+    assert ("load_preset", "High Accuracy") in sdk.device.calls  # preset 已經載了
+
+
+def test_camset_unwritable_exposure_returns_2(sdk, capsys):
+    sdk.device.ae_writable = False
+    assert main(["camset", "--ae-max-ratio", "0.3"]) == 2
+    out = capsys.readouterr().out
+    assert "曝光上限沒設成功" in out and "'supported': False" in out
+    assert "已設定曝光上限" not in out
+
+
 def test_camset_without_sdk_or_camera_returns_2(sdk, monkeypatch, capsys):
-    sdk.pipeline_error = RuntimeError("no device")
+    sdk.pipeline_error = FakeOBError("no device")
     assert main(["camset"]) == 2
     assert "找不到相機：no device" in capsys.readouterr().out
     monkeypatch.setattr(orbbec, "ob", None)
@@ -938,6 +1104,73 @@ def test_check_device_reports_profiles_and_presets(sdk, tmp_path):
     assert r["color_ae_max"]["default"] == 500
 
 
+def test_check_device_lists_every_rgb_profile_rtabmap_could_use(sdk, tmp_path):
+    f = sdk.OBFormat
+    sdk.color_list = FakeProfileList(
+        [
+            sdk.color_p,
+            FakeProfile(f.RGB, 640, 480, 30),
+            FakeProfile(f.YUYV, 640, 480, 30),
+            FakeProfile(f.RGB, 1280, 720, 30),
+            FakeProfile(f.RGB, 1920, 1080, 15),  # 不只 640x480
+        ]
+    )
+    ctx = doctor.Ctx(out=tmp_path, fake=None)
+    msg = doctor.check_device(ctx)
+    assert "RTAB-Map 要的 RGB：有（640x480@30, 1280x720@30, 1920x1080@15）" in msg
+    assert ctx.report["rgb_profiles"] == ["640x480@30", "1280x720@30", "1920x1080@15"]
+
+
+def test_check_device_says_when_the_camera_offers_no_rgb(sdk, tmp_path):
+    ctx = doctor.Ctx(out=tmp_path, fake=None)
+    msg = doctor.check_device(ctx)  # 預設的假相機只有 MJPG／YUYV
+    assert "RTAB-Map 要的 RGB：沒有" in msg and "RGB：有" not in msg
+    assert ctx.report["rgb_profiles"] == []
+
+
+def _profile_listing_fails(monkeypatch):
+    def boom(self, sensor_type):
+        raise FakeOBError("列 profile 失敗")
+
+    monkeypatch.setattr(FakePipeline, "get_stream_profile_list", boom)
+
+
+def test_check_device_records_the_device_before_listing_profiles(sdk, tmp_path, monkeypatch):
+    _profile_listing_fails(monkeypatch)
+    ctx = doctor.Ctx(out=tmp_path, fake=None)
+    with pytest.raises(FakeOBError):
+        doctor.check_device(ctx)
+    assert ctx.report["device"]["serial"] == "CP1234567"  # 之後失敗，報告也要認得出是哪一台
+
+
+def test_doctor_saves_a_partial_report_and_removes_the_previous_runs_files(sdk, tmp_path, monkeypatch, capsys):
+    (tmp_path / "doctor.png").write_bytes(b"previous snapshot")
+    (tmp_path / "device.json").write_text('{"stale": true}')
+    _profile_listing_fails(monkeypatch)
+    assert doctor.run(SimpleNamespace(fake=None, out=tmp_path, seconds=1.0, write_test_mb=1)) == 1
+    assert "[FAIL] 找到相機：FakeOBError: 列 profile 失敗" in capsys.readouterr().out
+    report = json.loads((tmp_path / "device.json").read_text())
+    assert report["device"]["serial"] == "CP1234567" and "stale" not in report
+    assert not (tmp_path / "doctor.png").exists()  # 這次沒有快照，不能留著上一次的
+
+
+def test_doctor_without_anything_to_report_leaves_no_stale_files(sdk, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(orbbec, "needs_sudo", lambda: True)  # 第一項就失敗，報告是空的
+    (tmp_path / "doctor.png").write_bytes(b"previous snapshot")
+    (tmp_path / "device.json").write_text('{"stale": true}')
+    assert doctor.run(SimpleNamespace(fake=None, out=tmp_path, seconds=1.0, write_test_mb=1)) == 1
+    assert "[FAIL] SDK 與權限" in capsys.readouterr().out
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_check_stream_explains_why_no_frame_was_usable(sdk, tmp_path, monkeypatch):
+    monkeypatch.setattr(doctor, "time", _Clock(0.01))
+    sdk.framesets.extend(sdk.frameset(k, 1_000_000 + k * 33_333, color_fmt=sdk.OBFormat.RGB) for k in range(200))
+    ctx = doctor.Ctx(out=tmp_path, fake=None, seconds=1.0)
+    with pytest.raises(doctor.CheckFailed, match="沒拿到任何完整幀.*color 格式是 RGB，不是 MJPG"):
+        doctor.check_stream(ctx)
+
+
 def test_check_device_flags_usb2_old_firmware_and_missing_camera(sdk, tmp_path):
     sdk.device.usb = "USB2.1"
     ctx = doctor.Ctx(out=tmp_path, fake=None)
@@ -948,7 +1181,7 @@ def test_check_device_flags_usb2_old_firmware_and_missing_camera(sdk, tmp_path):
     sdk.device.usb, sdk.device.firmware = "USB3.2", "1.2.9"
     assert "韌體低於 1.2.20，建議更新" in doctor.check_device(doctor.Ctx(out=tmp_path, fake=None))
 
-    sdk.pipeline_error = RuntimeError("no device")
+    sdk.pipeline_error = FakeOBError("no device")
     with pytest.raises(doctor.CheckFailed, match="找不到相機：no device"):
         doctor.check_device(doctor.Ctx(out=tmp_path, fake=None))
 
@@ -987,11 +1220,14 @@ def test_every_real_check_runs_against_the_fake_sdk(sdk, tmp_path, monkeypatch):
         "[PASS] 磁碟與電量",
         "[PASS] 快照與裝置報告",
     ]
+    assert "USB3.2，RTAB-Map 要的 RGB：沒有" in out[1]  # 預設的假相機只有 MJPG／YUYV
+    assert out[2].startswith("[PASS] 串流：30.0 fps")  # 幀間隔 1/30 秒的裝置時間，不是迴圈跑多快
     assert "畸變 color BROWN_CONRADY／depth NONE" in out[3]  # addendum §2：週一靠這行判斷畸變模型
     assert "87%（接電源）" in out[4]
     report = json.loads((tmp_path / "device.json").read_text())
     assert report["sdk"] == "2.9.3"
     assert report["stream"]["frames"] > 50 and report["stream"]["gyro_hz"] > 50
+    assert report["stream"]["fps"] == pytest.approx(30.0, abs=0.1)
     assert report["stream_settings"]["imu"] == "ok"
     assert report["calib"]["depth_to_color"]["translation"] == pytest.approx([-0.015, 0.0002, 0.0001])
     assert cv2.imread(str(tmp_path / "doctor.png")).shape == (720, 1280, 3)
@@ -1036,7 +1272,7 @@ def test_recorder_reopens_the_orbbec_adapter_after_a_read_error(sdk, tmp_path):
     rec = Recorder(orbbec.OrbbecCamera(), RecordConfig(tmp_path))
     rec.start(segment="walk")
     _wait(lambda: rec.health.recorded >= 3)
-    sdk.read_error = RuntimeError("USB 掉了")
+    sdk.read_error = FakeOBError("USB 掉了")
     _wait(lambda: rec.errors)
     sdk.read_error = None  # 錄影程式每秒重試一次，這之前把問題「修好」
     sdk.framesets.extend(sdk.frameset(k, 1_000_000 + k * 33_333) for k in range(3, 6))
@@ -1050,3 +1286,21 @@ def test_recorder_reopens_the_orbbec_adapter_after_a_read_error(sdk, tmp_path):
     # 錄影程式拿到的是重開後那一代的外參（每一段的 calib.json 在該段開始時就存了，之後的新段才會用到它）
     assert rec.calib.accel_to_color.translation == pytest.approx((0.001 * sdk.generation, 0.002, 0.003))
     assert rec.settings["imu"] == "ok"
+
+
+def test_recorder_skips_malformed_frames_without_reopening_the_camera(sdk, tmp_path):
+    sdk.framesets.extend(
+        [
+            sdk.frameset(0, 1_000_000),
+            sdk.frameset(1, 1_033_333, depth_short_by=100),  # depth 資料不夠長
+            sdk.frameset(2, 1_066_666, color_fmt=sdk.OBFormat.RGB),  # color 不是 MJPG
+            sdk.frameset(3, 1_099_999),
+        ]
+    )
+    rec = Recorder(orbbec.OrbbecCamera(), RecordConfig(tmp_path))
+    rec.start(segment="walk")
+    _wait(lambda: rec.health.recorded >= 2)
+    summary = rec.stop()
+    assert summary["frames"] == 2 and summary["error"] is None and rec.errors == []
+    assert sdk.generation == 1  # 沒有 close()／open()
+    assert "camera_error" not in (Path(summary["path"]) / "events.csv").read_text()

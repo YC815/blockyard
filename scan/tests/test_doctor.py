@@ -243,20 +243,27 @@ class _ScriptedCamera:
 
     finished = False
 
-    def __init__(self, frames=10**6, gyro_per_read=0, flat_clock=False, settings=None):
+    def __init__(
+        self, frames=10**6, gyro_per_read=0, flat_clock=False, settings=None, late_reads=0, dev_step_us=33_333, skip_reason=None
+    ):
+        """late_reads：前幾次 read 都逾時（第一幀很晚才來）；dev_step_us：相鄰兩幀在「裝置時間」差多少微秒。"""
         self.frames, self.gyro_per_read, self.flat_clock = frames, gyro_per_read, flat_clock
+        self.late_reads, self.dev_step_us = late_reads, dev_step_us
         self.settings = settings if settings is not None else {"imu": "ok"}
-        self.n = 0
+        if skip_reason is not None:
+            self.skip_reason = skip_reason
+        self.n = self.reads = 0
         self.closed = False
 
     def open(self):
         return _calib(), DeviceInfo("scripted", "0", "-", "USB3.2", "-"), self.settings
 
     def read(self, timeout_ms):
-        if self.n >= self.frames:
+        self.reads += 1
+        if self.reads <= self.late_reads or self.n >= self.frames:
             return None
         self.n += 1
-        dev = 1_000_000 if self.flat_clock else 1_000_000 + self.n * 33_333
+        dev = 1_000_000 if self.flat_clock else 1_000_000 + self.n * self.dev_step_us
         return FrameBundle(self.n, b"", np.zeros((2, 2), np.uint16), Stamp(dev, dev, dev), Stamp(dev + 4000, dev, dev))
 
     def drain_imu(self):
@@ -277,7 +284,8 @@ def test_check_stream_passes_with_enough_frames_and_imu(tmp_path, monkeypatch):
     cam = _ScriptedCamera(gyro_per_read=5)
     ctx, msg = _stream(tmp_path, monkeypatch, cam, step=0.01)
     s = ctx.report["stream"]
-    assert s["frames"] > 90 and s["fps"] > 90 and s["gyro_hz"] > 400 and s["timestamp_backwards"] == 0
+    assert s["frames"] > 90 and s["gyro_hz"] > 400 and s["timestamp_backwards"] == 0
+    assert s["fps"] == pytest.approx(30.0, abs=0.1)  # 幀間隔 1/30 秒（裝置時間）= 30 fps，跟迴圈跑多快無關
     assert s["color_depth_gap_ms_median"] == pytest.approx(4.0)
     assert "color/depth 時間差中位數 4.0 ms" in msg
     assert ctx.report["stream_settings"] == {"imu": "ok"}
@@ -285,8 +293,28 @@ def test_check_stream_passes_with_enough_frames_and_imu(tmp_path, monkeypatch):
 
 
 def test_check_stream_fails_on_low_fps(tmp_path, monkeypatch):
-    with pytest.raises(CheckFailed, match=r"只有 \d+\.\d fps"):
-        _stream(tmp_path, monkeypatch, _ScriptedCamera(gyro_per_read=500), step=0.1)
+    cam = _ScriptedCamera(gyro_per_read=500, dev_step_us=100_000)  # 裝置每 0.1 秒才吐一幀 = 10 fps
+    with pytest.raises(CheckFailed, match=r"只有 10\.0 fps"):
+        _stream(tmp_path, monkeypatch, cam, step=0.1)
+
+
+def test_check_stream_measures_fps_from_device_time_not_from_startup_latency(tmp_path, monkeypatch):
+    # 真相機第一幀要等 1.7 秒才來（UVC 開串流的延遲），之後每 1/30 秒一幀。
+    # 用「open() 之後的牆鐘時間」算會變 8 fps 而誤判 USB2；要用裝置時間戳算。
+    cam = _ScriptedCamera(gyro_per_read=20, late_reads=17)
+    ctx, msg = _stream(tmp_path, monkeypatch, cam, step=0.1, seconds=10.0)
+    s = ctx.report["stream"]
+    assert s["fps"] == pytest.approx(30.0, abs=0.1)
+    assert s["seconds"] == pytest.approx(10.1, abs=0.3)  # seconds 還是牆鐘
+    assert 70 < s["frames"] < 90  # 前面 17 次逾時沒有幀；牆鐘算 frames / seconds 只有 8 左右
+    assert msg.startswith("30.0 fps")
+
+
+def test_check_stream_with_a_single_frame_reports_zero_fps(tmp_path, monkeypatch):
+    cam = _ScriptedCamera(frames=1, gyro_per_read=500)
+    with pytest.raises(CheckFailed, match=r"只有 0\.0 fps"):
+        _stream(tmp_path, monkeypatch, cam, step=0.01)
+    assert cam.n == 1
 
 
 def test_check_stream_fails_on_low_imu_rate_and_says_why(tmp_path, monkeypatch):
@@ -296,8 +324,16 @@ def test_check_stream_fails_on_low_imu_rate_and_says_why(tmp_path, monkeypatch):
 
 
 def test_check_stream_fails_without_any_frame(tmp_path, monkeypatch):
-    with pytest.raises(CheckFailed, match="沒拿到任何完整幀"):
+    with pytest.raises(CheckFailed, match="沒拿到任何完整幀") as e:
         _stream(tmp_path, monkeypatch, _ScriptedCamera(frames=0), step=0.01)
+    assert str(e.value) == "1 秒內沒拿到任何完整幀"  # 相機沒說跳過原因就不加
+
+
+def test_check_stream_says_why_frames_were_skipped(tmp_path, monkeypatch):
+    cam = _ScriptedCamera(frames=0, skip_reason="depth 資料長度 100，應為 200")
+    with pytest.raises(CheckFailed) as e:
+        _stream(tmp_path, monkeypatch, cam, step=0.01)
+    assert str(e.value) == "1 秒內沒拿到任何完整幀（depth 資料長度 100，應為 200）"
 
 
 def test_check_stream_fails_when_timestamps_go_backwards(tmp_path, monkeypatch):
