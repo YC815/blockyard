@@ -21,5 +21,9 @@ function scenes(): Plugin {
 
 export default defineConfig({
   plugins: [scenes()],
+  build: {
+    // three 本身就約 700 kB，而且這個 viewer 一開場就要用到全部程式，拆包沒有好處；不要為了預設的 500 kB 門檻一直警告。
+    chunkSizeWarningLimit: 1024,
+  },
   test: { environment: 'node' },
 });

@@ -2,7 +2,7 @@ import { BoxGeometry, type BufferGeometry, PlaneGeometry, Vector3 } from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MeshBVH } from 'three-mesh-bvh';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_OPTIONS, floorBelow, IDLE, type MoveInput, Player } from '../src/player';
+import { DEFAULT_OPTIONS, floorBelow, IDLE, type MoveInput, Player, type PlayerOptions } from '../src/player';
 
 function box(sx: number, sy: number, sz: number, x: number, y: number, z: number): BufferGeometry {
   const g = new BoxGeometry(sx, sy, sz);
@@ -279,5 +279,133 @@ describe('jumping onto a table', () => {
     expect(p.position.y).toBeCloseTo(0.75, 1);
     expect(p.position.x).toBeGreaterThan(1);
     expect(p.position.x).toBeLessThan(2);
+  });
+});
+
+describe('jump timing (coyote time and jump buffer)', () => {
+  const frame = 1 / 60;
+  const press: MoveInput = { ...IDLE, jump: true };
+  const platform = () => box(4, 1, 4, 0, 0.5, 0); // 頂面 y = 1，x 從 −2 到 2
+
+  /** 站在平台上往右走，走到 onGround 第一次變 false（剛走出邊緣）那一格為止。 */
+  function justOffTheLedge(opts: Partial<PlayerOptions> = {}): Player {
+    const p = new Player(world(floor(), platform()), opts);
+    p.teleport(new Vector3(0, 1.05, 0));
+    run(p, 0.5);
+    expect(p.onGround).toBe(true);
+    for (let i = 0; i < 240 && p.onGround; i++) p.step(frame, right);
+    expect(p.onGround).toBe(false);
+    return p;
+  }
+
+  /** 從 0.5 m 高掉下來（約 0.22 s 著地），第 pressFrame 格按一格跳，之後放開；回傳 0.35 s 內有沒有往上衝過。 */
+  function dropAndPress(pressFrame: number, opts: Partial<PlayerOptions> = {}): boolean {
+    const p = new Player(world(floor()), opts);
+    p.teleport(new Vector3(0, 0.5, 0));
+    let rose = false;
+    for (let i = 0; i < 21; i++) {
+      p.step(frame, i === pressFrame ? press : IDLE);
+      if (p.velocity.y > 0) rose = true;
+    }
+    return rose;
+  }
+
+  it('has 0.1 s of coyote time and 0.1 s of jump buffer by default', () => {
+    expect(DEFAULT_OPTIONS).toMatchObject({ coyoteTime: 0.1, jumpBuffer: 0.1 });
+  });
+
+  it('still jumps 0.05 s after walking off a ledge', () => {
+    const p = justOffTheLedge();
+    for (let i = 0; i < 2; i++) p.step(frame, right);
+    p.step(frame, { ...right, jump: true });
+    expect(p.velocity.y).toBeGreaterThan(0);
+  });
+
+  it('does not jump from a ledge 0.2 s after leaving it', () => {
+    const p = justOffTheLedge();
+    for (let i = 0; i < 11; i++) p.step(frame, right);
+    p.step(frame, { ...right, jump: true });
+    expect(p.velocity.y).toBeLessThan(0);
+  });
+
+  it('coyoteTime 0 gives the old rule back: no jump once off the ledge', () => {
+    const p = justOffTheLedge({ coyoteTime: 0 });
+    for (let i = 0; i < 2; i++) p.step(frame, right);
+    p.step(frame, { ...right, jump: true });
+    expect(p.velocity.y).toBeLessThan(0);
+  });
+
+  it('still jumps from solid ground with both timers at 0', () => {
+    const p = new Player(world(floor()), { coyoteTime: 0, jumpBuffer: 0 });
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 0.5);
+    p.step(frame, press);
+    expect(p.velocity.y).toBeGreaterThan(0);
+  });
+
+  it('cannot jump in mid-air after a teleport', () => {
+    const p = new Player(world(floor()));
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 0.5); // 先站穩，土狼時間是滿的
+    p.teleport(new Vector3(0, 3, 0)); // 瞬間移到離地 3 m
+    for (let i = 0; i < 6; i++) p.step(frame, press); // 按住跳 0.1 s
+    expect(p.velocity.y).toBeLessThan(0);
+  });
+
+  it('cannot jump in mid-air after switching fly off', () => {
+    const p = new Player(world(floor()));
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 0.5); // 先站穩，土狼時間是滿的
+    p.fly = true;
+    for (let i = 0; i < 8; i++) p.step(frame, { ...IDLE, up: 1 }); // 飛到約 1 m 高
+    p.fly = false;
+    for (let i = 0; i < 3; i++) p.step(frame, press);
+    expect(p.velocity.y).toBeLessThan(0);
+  });
+
+  it('buffers a jump pressed 0.05 s before landing, even though the key was already released', () => {
+    expect(dropAndPress(10)).toBe(true);
+  });
+
+  it('forgets a jump pressed more than 0.1 s before landing', () => {
+    expect(dropAndPress(0)).toBe(false);
+  });
+
+  it('jumpBuffer 0 gives the old rule back: an early press is lost', () => {
+    expect(dropAndPress(10, { jumpBuffer: 0 })).toBe(false);
+  });
+
+  it('allows only one jump per flight: pressing again right after take-off adds nothing', () => {
+    const p = new Player(world(floor()));
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 0.5);
+    p.step(frame, press);
+    p.step(frame, IDLE);
+    p.step(frame, press); // 起跳後 0.033 s 再按
+    expect(p.velocity.y).toBeLessThan(5.2); // 沒有二段跳：6 − 20 × 0.05 = 5.0；二段跳會是 5.67
+  });
+
+  it('holding jump hops again the moment it lands', () => {
+    const p = new Player(world(floor()));
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 0.5);
+    let secondApex = 0;
+    for (let i = 0; i < 80; i++) {
+      p.step(frame, press);
+      if (i >= 45 && i < 70) secondApex = Math.max(secondApex, p.position.y); // 0.75–1.17 s：第一跳已經落地（約 0.6 s），這段是第二跳
+    }
+    expect(secondApex).toBeCloseTo(0.9, 1);
+  });
+
+  it('holding jump through the whole flight keeps the first apex at about 0.9 m', () => {
+    const p = new Player(world(floor()));
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 0.5);
+    let top = 0;
+    for (let i = 0; i < 40; i++) {
+      p.step(frame, press);
+      top = Math.max(top, p.position.y);
+    }
+    expect(top).toBeCloseTo(0.9, 1);
   });
 });

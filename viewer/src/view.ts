@@ -1,12 +1,12 @@
 import {
   type BufferGeometry,
+  type Camera,
   CapsuleGeometry,
   ConeGeometry,
   DoubleSide,
   Group,
   Mesh,
   MeshBasicMaterial,
-  type Object3D,
   Ray,
   Vector3,
 } from 'three';
@@ -37,12 +37,15 @@ export function boomPosition(
   return out.set(eye.x + back.x * dist, eye.y + back.y * dist, eye.z + back.z * dist);
 }
 
-const back = new Vector3();
+const toCamera = new Vector3();
 
-/** 第三人稱：攝影機的轉向不動（由滑鼠控制），位置退到視線的反方向；後面有東西就停在它前面。 */
-export function followCamera(camera: Object3D, bvh: MeshBVH | null, eye: Vector3, maxDist = 3, margin = 0.2): void {
-  camera.getWorldDirection(back).negate();
-  boomPosition(bvh, eye, back, maxDist, margin, camera.position);
+/**
+ * 第三人稱：攝影機的轉向不動（由滑鼠控制），位置退到視線的反方向；後面有東西就停在它前面。
+ * 只收 Camera：一般 Object3D 的 getWorldDirection 是 +z，只有 Camera 才是視線方向（−z）。
+ */
+export function followCamera(camera: Camera, bvh: MeshBVH | null, eye: Vector3, maxDist = 3, margin = 0.2): void {
+  camera.getWorldDirection(toCamera).negate();
+  boomPosition(bvh, eye, toCamera, maxDist, margin, camera.position);
 }
 
 const capsule = (radius: number, height: number): BufferGeometry =>

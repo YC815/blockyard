@@ -1,6 +1,7 @@
 import {
   BufferAttribute,
   BufferGeometry,
+  DoubleSide,
   type Group,
   type Material,
   type Mesh,
@@ -43,6 +44,8 @@ export function toUnlit(root: Object3D): void {
     mesh.material = new MeshBasicMaterial({
       map: old.map ?? null,
       vertexColors: mesh.geometry.getAttribute('color') !== undefined,
+      // 碰撞、floorBelow、boomPosition 都不分正反面；只從上方掃到的桌面，蹲到桌下往上看若被背面剔除會變透明，卻擋得住人。
+      side: DoubleSide,
     });
     old.dispose();
   });

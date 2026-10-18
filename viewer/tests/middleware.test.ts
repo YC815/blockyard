@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -17,11 +17,15 @@ describe('scenes middleware', () => {
   });
   it('lists folders that contain scene.json', () => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'scenes-'));
-    mkdirSync(path.join(root, 'b'));
-    mkdirSync(path.join(root, 'a'));
-    writeFileSync(path.join(root, 'a', 'scene.json'), '{}');
-    expect(listScenes(root)).toEqual(['a']);
-    expect(listScenes(path.join(root, 'missing'))).toEqual([]);
+    try {
+      mkdirSync(path.join(root, 'b'));
+      mkdirSync(path.join(root, 'a'));
+      writeFileSync(path.join(root, 'a', 'scene.json'), '{}');
+      expect(listScenes(root)).toEqual(['a']);
+      expect(listScenes(path.join(root, 'missing'))).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true }); // brief 原本不清，每跑一次測試就在 tmp 留一個資料夾
+    }
   });
 });
 
@@ -85,10 +89,24 @@ describe('scenesHandler over http', () => {
       '/%2e%2e/secret.txt',
       '/a/../../secret.txt',
       '/../build-secret/loot.txt',
+      '/a/scene.json/extra', // 路徑中間有一段其實是檔案
+      '/a/scene.json%00', // 網址帶 NUL 字元
+      '/%E0%A4%A', // 壞掉的百分比編碼
     ]) {
       const res = await get(p);
       expect([p, res.status]).toEqual([p, 404]);
       expect(res.body.toString()).not.toContain('top secret');
+    }
+  });
+
+  it.skipIf(process.getuid?.() === 0)('answers 500 when a file cannot be read, and keeps serving', async () => {
+    const file = path.join(root, 'a', 'scene.glb');
+    chmodSync(file, 0o000);
+    try {
+      expect((await get('/a/scene.glb')).status).toBe(500);
+      expect((await get('/index.json')).status).toBe(200); // 伺服器還活著
+    } finally {
+      chmodSync(file, 0o644);
     }
   });
 });

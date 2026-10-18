@@ -13,6 +13,10 @@ export interface PlayerOptions {
   runSpeed: number;
   flySpeed: number;
   jumpSpeed: number;
+  /** 離地後這麼久（秒）內按跳還算數 */
+  coyoteTime: number;
+  /** 著地前這麼久（秒）內按過跳，著地時就起跳 */
+  jumpBuffer: number;
   substeps: number;
 }
 
@@ -28,6 +32,8 @@ export const DEFAULT_OPTIONS: PlayerOptions = {
   runSpeed: 6,
   flySpeed: 8,
   jumpSpeed: 6,
+  coyoteTime: 0.1,
+  jumpBuffer: 0.1,
   substeps: 5,
 };
 
@@ -64,6 +70,10 @@ export class Player {
   onGround = false;
   fly = false;
   private isCrouched = false;
+  /** 距離上次站穩（onGround）幾秒；起跳後、剛 teleport、飛行中都是 Infinity，要等下一次站穩才會歸零。 */
+  private sinceGround = Number.POSITIVE_INFINITY;
+  /** 距離上次按著跳幾秒；按住時一直是 0。 */
+  private sincePress = Number.POSITIVE_INFINITY;
   private readonly opts: PlayerOptions;
   private readonly segment = new Line3();
   private readonly box = new Box3();
@@ -102,6 +112,8 @@ export class Player {
     this.velocity.set(0, 0, 0);
     this.onGround = false;
     this.isCrouched = false;
+    this.sinceGround = Number.POSITIVE_INFINITY; // 半空出生不能憑空起跳
+    this.sincePress = Number.POSITIVE_INFINITY;
   }
 
   eye(target = new Vector3()): Vector3 {
@@ -145,17 +157,24 @@ export class Player {
       this.move.y = input.up * o.flySpeed;
       this.position.addScaledVector(this.move, dt);
       this.velocity.set(0, 0, 0);
+      this.sinceGround = Number.POSITIVE_INFINITY; // 飛行中不算站著：關掉飛行後在半空不能跳
+      this.sincePress = Number.POSITIVE_INFINITY;
       return;
     }
     this.move.multiplyScalar(this.isCrouched ? o.crouchSpeed : input.run ? o.runSpeed : o.walkSpeed);
-    if (this.onGround && input.jump) {
+    // 起跳：剛站穩過（土狼時間）而且剛按過跳（緩衝）；起跳後要等下一次真正著地才能再跳
+    this.sincePress = input.jump ? 0 : this.sincePress + dt;
+    if (this.sinceGround <= o.coyoteTime && this.sincePress <= o.jumpBuffer) {
       this.velocity.y = o.jumpSpeed;
       this.onGround = false;
+      this.sinceGround = Number.POSITIVE_INFINITY;
+      this.sincePress = Number.POSITIVE_INFINITY;
     }
     this.velocity.y -= o.gravity * dt;
     this.position.addScaledVector(this.move, dt);
     this.position.y += this.velocity.y * dt;
     this.collide(dt);
+    this.sinceGround = this.onGround ? 0 : this.sinceGround + dt;
   }
 
   /** 把 segment 與 box 設成「腳底在目前位置、總高 height」的膠囊。 */

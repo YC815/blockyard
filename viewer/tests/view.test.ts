@@ -1,4 +1,4 @@
-import { Box3, BoxGeometry, PerspectiveCamera, PlaneGeometry, Vector3 } from 'three';
+import { Box3, BoxGeometry, Object3D, PerspectiveCamera, PlaneGeometry, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { describe, expect, it } from 'vitest';
 import { Avatar, boomPosition, followCamera } from '../src/view';
@@ -137,6 +137,19 @@ describe('Avatar', () => {
     expect(m.z).toBeCloseTo(3, 5);
   });
 
+  it('shapes the marker as a cone: tip towards −z (forward), round base towards +z', () => {
+    const pos = new Avatar(0.3, 1.7).marker.geometry.getAttribute('position');
+    const zs = Array.from({ length: pos.count }, (_, i) => pos.getZ(i));
+    const zMin = Math.min(...zs);
+    const zMax = Math.max(...zs);
+    // 某個 z 上離軸心最遠的頂點有多遠：尖端是 0，底圈是半徑
+    const spreadAt = (z: number) =>
+      Math.max(...zs.map((zi, i) => (Math.abs(zi - z) < 1e-6 ? Math.hypot(pos.getX(i), pos.getY(i)) : 0)));
+    expect(zMin).toBeLessThan(0);
+    expect(spreadAt(zMin)).toBeLessThan(1e-6);
+    expect(spreadAt(zMax)).toBeGreaterThan(0.05);
+  });
+
   it('lowers the marker with the eye when crouched', () => {
     const a = new Avatar(0.3, 1.7);
     a.update(feet(), 0.6, 0.5, 0);
@@ -161,6 +174,12 @@ describe('followCamera', () => {
     const camera = new PerspectiveCamera(); // 預設朝 −z 看，背後是 +z
     followCamera(camera, wallAt(1), new Vector3(0, 1.6, 0));
     expect(camera.position.toArray()).toEqual([0, 1.6, expect.closeTo(0.8, 5)]);
+  });
+
+  it('only accepts a Camera: a plain Object3D looks down +z, so it would back off the wrong way', () => {
+    // @ts-expect-error Object3D.getWorldDirection 是 +z，只有 Camera 才是視線方向；這行只檢查型別，不會執行
+    const misuse = () => followCamera(new Object3D(), null, new Vector3());
+    expect(misuse).toBeTypeOf('function');
   });
 
   it('leaves the rotation to the mouse', () => {

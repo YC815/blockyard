@@ -1,4 +1,4 @@
-import { BoxGeometry, Group, Mesh, type MeshBasicMaterial, MeshStandardMaterial, Texture } from 'three';
+import { BoxGeometry, DoubleSide, Group, Mesh, type MeshBasicMaterial, MeshStandardMaterial, Texture } from 'three';
 import { describe, expect, it } from 'vitest';
 import { collisionGeometryFrom, toUnlit } from '../src/loader';
 
@@ -23,5 +23,13 @@ describe('loader helpers', () => {
     const m = mesh.material as MeshBasicMaterial;
     expect(m.isMeshBasicMaterial).toBe(true);
     expect(m.map).toBe(tex);
+  });
+
+  it('toUnlit draws both sides, because collision does not tell front from back either', () => {
+    const mesh: Mesh = new Mesh(new BoxGeometry(), new MeshStandardMaterial({ map: new Texture() }));
+    const root = new Group();
+    root.add(mesh);
+    toUnlit(root);
+    expect((mesh.material as MeshBasicMaterial).side).toBe(DoubleSide);
   });
 });
