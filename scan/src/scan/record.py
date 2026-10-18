@@ -60,6 +60,7 @@ class Recorder:
 
     def start(self, segment: str | None = None) -> None:
         self.calib, self.info, self.settings = self.cam.open()
+        self.health.on_open(time.monotonic())  # 從現在起，超過 no_frame_s 秒沒影像就警告
         if segment:
             self.begin_segment(segment)
         cam_thread = threading.Thread(target=self._camera_loop, name="camera", daemon=True)
@@ -138,7 +139,7 @@ class Recorder:
         self._queue.join()  # 等這段排隊中的幀寫完
         with self._stats_lock:
             written = dict(stats)
-        summary = {**written, "seconds": seconds, "error": self.error, "path": str(seg.path)}
+        summary = {**written, "name": seg.meta["name"], "seconds": seconds, "error": self.error, "path": str(seg.path)}
         try:
             seg.event(now_us(), "end")
         except OSError as e:  # 磁碟滿了：收尾寫不進去也要把這段關乾淨，錯誤記進 summary，不往外丟
@@ -204,6 +205,9 @@ class Recorder:
             except Exception as e2:
                 self.fail(f"相機重開失敗：{e2}")
                 continue
+            if self._stop.is_set():  # 重開比 stop() 肯等的久：stop() 已經 close() 過了，剛開起來的要自己關，不然相機一直被佔著
+                self.cam.close()
+                return
             with self._seg_lock:  # begin_segment 也在這把鎖裡讀 calib／info／settings
                 self.calib, self.info, self.settings = calib, info, settings
             self._t0_dev_us = None  # 重開後裝置時鐘可能從頭算
@@ -296,7 +300,7 @@ def preview_images(b: FrameBundle | None):
 
 def current_warns(rec: Recorder, health: Health, now: float) -> list[Warn]:
     """健康警告；出錯時把錯誤排第一個（紅框最上面），走路的人才看得到。"""
-    warns = health.warnings(now)
+    warns = health.warnings(now, no_frame_note=getattr(rec.cam, "skip_reason", None))  # OrbbecCamera 才有 skip_reason
     if rec.error:
         warns.insert(0, Warn("error", rec.error))
     return warns
@@ -365,11 +369,20 @@ def run(args) -> int:
         for s, h in old.items():
             signal.signal(s, h)
         chown_back(args.out)
-    for s in filter(None, summaries):
+    return _report(rec, summaries)
+
+
+def _report(rec: Recorder, summaries: list) -> int:
+    """結尾的總結：每一段的結果、出過的錯、沒錄到任何影像的段。有錯或有空的段，結束碼就是 1。"""
+    done = [s for s in summaries if s]
+    for s in done:
         print(f"完成：{s['path']}（{s['frames']} 幀、掉 {s['drops']} 幀、{s['seconds']} 秒）")
     for e in rec.errors:
         print(f"錯誤：{e}")
-    return 1 if rec.errors else 0
+    empty = [s for s in done if s["frames"] == 0]
+    for s in empty:  # 相機一直沒給影像：資料夾建好了、卻是空的，不能讓它看起來像錄成功
+        print(f"這一段沒有錄到任何影像：{s['name']}（檢查 USB 線與相機）")
+    return 1 if rec.errors or empty else 0
 
 
 def _loop(args, rec: Recorder, health: Health, stop: threading.Event, next_name, summaries: list) -> None:

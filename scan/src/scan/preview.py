@@ -17,9 +17,11 @@ FONT_CANDIDATES = (
 )
 PANE_W, PANE_H, STATUS_H = 640, 360, 150
 WIN_NAME = "scan record"
+WARN_TOP, WARN_SIZE, WARN_MIN_SIZE = 12, 26, 12  # 警告方塊從彩色窗格左上往下排；字級 26 起跳，擠不下才縮小
+WARN_PAD_TOP, WARN_PAD_BOTTOM, WARN_GAP = 4, 6, 5  # 方塊裡文字上方、下方留的邊，和方塊之間至少要有的空隙
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=32)
 def font(size: int):
     for p in FONT_CANDIDATES:
         try:
@@ -40,6 +42,18 @@ def depth_colormap(depth_mm: np.ndarray, max_mm: int = 6000) -> np.ndarray:
     return img
 
 
+def warn_layout(n: int) -> tuple[int, int]:
+    """n 條警告的 (字級, 列距)。由上往下排，最後一條也要整個落在彩色窗格（PANE_H）以內，不蓋到下面的狀態列。
+    8 條以內是 26 號字、列距 44（原樣）；更多就把字級往下縮，縮到底還擠不下才壓縮列距（方塊會疊在一起，但仍不碰狀態列）。"""
+    for size in range(WARN_SIZE, WARN_MIN_SIZE - 1, -1):
+        ascent, descent = font(size).getmetrics()
+        box_h = WARN_PAD_TOP + ascent + descent + WARN_PAD_BOTTOM  # 方塊最高的情況
+        pitch = min(size + 18, (PANE_H - 1 - WARN_TOP - box_h) // max(n - 1, 1))  # 最後一個方塊的最後一列 <= PANE_H - 1
+        if pitch >= box_h + WARN_GAP:
+            break
+    return size, pitch
+
+
 def compose(color_bgr, depth_mm, lines: list[str], warns: list[Warn], recording: str | None) -> np.ndarray:
     canvas = np.zeros((PANE_H + STATUS_H, PANE_W * 2, 3), np.uint8)
     if color_bgr is not None:
@@ -58,11 +72,12 @@ def compose(color_bgr, depth_mm, lines: list[str], warns: list[Warn], recording:
     for line in lines:
         draw.text((16, y), line, font=font(18), fill=(230, 230, 230))
         y += 30
+    size, pitch = warn_layout(len(warns))
     for k, w in enumerate(warns):
-        x0, y0 = 12, 12 + k * 44
-        box = draw.textbbox((x0 + 8, y0 + 4), w.text, font=font(26))
-        draw.rectangle((x0, y0, box[2] + 8, box[3] + 6), fill=(180, 0, 0))
-        draw.text((x0 + 8, y0 + 4), w.text, font=font(26), fill=(255, 255, 255))
+        x0, y0 = 12, WARN_TOP + k * pitch
+        box = draw.textbbox((x0 + 8, y0 + WARN_PAD_TOP), w.text, font=font(size))
+        draw.rectangle((x0, y0, box[2] + 8, box[3] + WARN_PAD_BOTTOM), fill=(180, 0, 0))
+        draw.text((x0 + 8, y0 + WARN_PAD_TOP), w.text, font=font(size), fill=(255, 255, 255))
     return cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
 
 

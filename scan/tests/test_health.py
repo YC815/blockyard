@@ -8,6 +8,7 @@ from scan.health import (
     HealthConfig,
     RateCounter,
     SystemPoller,
+    Warn,
     blur_score,
     depth_valid_ratio,
     gyro_dps,
@@ -195,3 +196,70 @@ def test_gyro_window_stays_bounded_without_reads():
     for k in range(2000):  # 10 秒、200 Hz，中間沒有呼叫 warnings／status_lines
         h.on_imu(k * 0.005, [], [ImuSample(k, k, 0.0, 0.0, 0.1)])
     assert len(h._gyro_window) <= 101
+
+
+# ---- 收不到影像：超過 2 秒沒有新的一幀就警告；預覽停在最後一幀，舊的清晰度與深度不能還顯示成正常 ----
+
+
+def _stale_image_health() -> Health:
+    """開了相機、收過一幀，那一幀又糊、深度又全無效。"""
+    rng = np.random.default_rng(3)
+    h = Health()
+    h.on_open(0.0)
+    h.on_frame(1.0, 0)
+    h.on_preview(cv2.GaussianBlur(rng.integers(0, 255, (360, 640, 3), dtype=np.uint8), (31, 31), 10), np.zeros((48, 64), np.uint16))
+    return h
+
+
+def test_no_frame_warning_after_two_seconds():
+    h = Health()
+    h.on_open(0.0)
+    assert h.warnings(2.0) == []  # 剛好 2 秒不算「超過」
+    assert h.warnings(3.4) == [Warn("noframe", "3 秒沒收到影像")]  # 捨去到秒
+    h.on_frame(3.5, 0)
+    assert h.warnings(4.0) == []
+    assert h.warnings(5.6) == [Warn("noframe", "2 秒沒收到影像")]  # 從最後一幀算起，不是從開相機算起
+
+
+def test_no_frame_warning_is_first_and_carries_note():
+    h = Health()
+    h.on_open(0.0)
+    h.on_imu(2.9, [], [ImuSample(i, i, 0.0, 0.0, 2.0) for i in range(100)])  # 同時轉太快
+    warns = h.warnings(3.0, no_frame_note="color 格式是 RGB，不是 MJPG")
+    assert [w.key for w in warns] == ["noframe", "fast"]  # 沒影像最要緊，排在其他警告前面
+    assert warns[0].text == "3 秒沒收到影像：color 格式是 RGB，不是 MJPG"
+    fresh = Health()
+    fresh.on_open(0.0)
+    assert fresh.warnings(1.0, no_frame_note="x") == []  # 還沒超過 2 秒：備註不會單獨冒出來
+
+
+def test_no_frame_warning_needs_a_baseline():
+    h = Health()
+    assert h.warnings(100.0) == []  # 沒開相機、也沒收過影像：沒有「該有影像」的基準，不亂叫
+    h.on_frame(1.0, 0)  # 只收過影像、沒有 on_open 也算有基準
+    assert [w.key for w in h.warnings(5.0)] == ["noframe"]
+
+
+def test_no_frame_clears_stale_blur_and_depth():
+    h = _stale_image_health()
+    assert {"blur", "depth"} <= {w.key for w in h.warnings(1.5)}
+    assert "清晰度 ?" not in h.status_lines(1.5)[2]
+    keys = {w.key for w in h.warnings(4.0)}  # 斷流 3 秒
+    assert "noframe" in keys and not keys & {"blur", "depth"}
+    assert h.blur is None and h.depth_ratio is None
+    assert "清晰度 ?　有效深度 ?" in h.status_lines(4.0)[2]
+
+
+def test_status_lines_clear_stale_blur_and_depth_on_their_own():
+    h = _stale_image_health()  # 狀態列不靠先呼叫過 warnings()
+    assert "清晰度 ?　有效深度 ?" in h.status_lines(4.0)[2]
+
+
+def test_blur_and_depth_come_back_with_the_next_frame():
+    h = _stale_image_health()
+    h.warnings(4.0)
+    h.on_frame(4.1, 1)
+    h.on_preview(np.zeros((360, 640, 3), np.uint8), np.full((48, 64), 1000, np.uint16))
+    keys = {w.key for w in h.warnings(4.2)}
+    assert "noframe" not in keys and "blur" in keys  # 全黑的圖 = 糊；深度 100% 有效所以沒有 depth 警告
+    assert h.depth_ratio == pytest.approx(1.0)

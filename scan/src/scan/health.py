@@ -1,4 +1,4 @@
-"""錄影健康指標與警告：幀率、掉幀、積壓、轉速、模糊、深度有效比例、磁碟、溫度、電量。"""
+"""錄影健康指標與警告：幀率、掉幀、積壓、轉速、模糊、深度有效比例、沒收到影像、磁碟、溫度、電量。"""
 
 from __future__ import annotations
 
@@ -92,6 +92,7 @@ class HealthConfig:
     min_disk_gb: float = 20.0
     backlog_warn: float = 0.5
     drop_warn_s: float = 5.0
+    no_frame_s: float = 2.0  # 超過這麼久沒收到影像就警告
 
 
 GYRO_WINDOW_S = 0.5  # 轉速取最近這段時間內的陀螺儀樣本平均
@@ -118,10 +119,17 @@ class Health:
         self._gyro_window: deque[tuple[float, float]] = deque()  # (t, 角速度大小 rad/s)，只保留最近 GYRO_WINDOW_S 秒
         self._last_index: int | None = None
         self._last_drop_t = float("-inf")
+        self.last_frame_t: float | None = None  # 最後一幀影像到的時間
+        self._open_t: float | None = None  # 相機開好的時間：還沒收過任何一幀時，沒收到影像要從這裡開始算
+
+    def on_open(self, t: float) -> None:
+        with self.lock:
+            self._open_t = t
 
     def on_frame(self, t: float, index: int) -> None:
         with self.lock:
             self.color.add(t)
+            self.last_frame_t = t
             if self._last_index is not None and index > self._last_index + 1:
                 self.sdk_gaps += index - self._last_index - 1
             self._last_index = index
@@ -154,6 +162,16 @@ class Health:
         while self._gyro_window and self._gyro_window[0][0] < t - GYRO_WINDOW_S:
             self._gyro_window.popleft()
 
+    def _check_stall(self, t: float) -> float | None:
+        """呼叫端須持有 self.lock。超過 no_frame_s 秒沒收到影像就回傳已經多久，否則回傳 None。
+        還沒開相機、也沒收過影像時沒有「該有影像」的基準，不算斷流。
+        斷流時順便把清晰度與有效深度清掉：預覽停在最後一幀，上一幀量到的數字不是現況，不能還顯示成正常。"""
+        since = self.last_frame_t if self.last_frame_t is not None else self._open_t
+        if since is None or t - since <= self.cfg.no_frame_s:
+            return None
+        self.blur = self.depth_ratio = None
+        return t - since
+
     def _gyro_dps(self, t: float) -> float:
         """呼叫端須持有 self.lock。"""
         self._trim_gyro(t)
@@ -161,10 +179,15 @@ class Health:
             return 0.0
         return math.degrees(sum(norm for _, norm in self._gyro_window) / len(self._gyro_window))
 
-    def warnings(self, t: float) -> list[Warn]:
+    def warnings(self, t: float, no_frame_note: str | None = None) -> list[Warn]:
+        """no_frame_note：相機最近跳過幀的原因（例如格式不對）；有斷流警告時接在後面。"""
         c = self.cfg
         out = []
         with self.lock:
+            stalled = self._check_stall(t)
+            if stalled is not None:
+                text = f"{int(stalled)} 秒沒收到影像"
+                out.append(Warn("noframe", f"{text}：{no_frame_note}" if no_frame_note else text))
             rate = self._gyro_dps(t)
             if rate > c.max_gyro_dps:
                 out.append(Warn("fast", f"轉太快（{rate:.0f}°/s），放慢"))
@@ -184,6 +207,7 @@ class Health:
 
     def status_lines(self, t: float) -> list[str]:
         with self.lock:
+            self._check_stall(t)
             mbps = self.written.rate(t) / 1e6
             disk = "?" if self.disk_free_gb is None else f"{self.disk_free_gb:.0f} GB"
             minutes = "?" if not mbps or self.disk_free_gb is None else f"{self.disk_free_gb * 1000 / mbps / 60:.0f} 分鐘"

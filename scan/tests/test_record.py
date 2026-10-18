@@ -1,4 +1,5 @@
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -13,7 +14,7 @@ from scan.frames import CameraError, ImuSample
 from scan.health import Warn
 from scan.owner import chown_back
 from scan.rawfmt import SegmentReader, SegmentWriter
-from scan.record import Beeper, RecordConfig, Recorder, _loop, _show, current_warns, preview_images
+from scan.record import Beeper, RecordConfig, Recorder, _loop, _report, _show, current_warns, preview_images
 
 
 def _wait_finished(rec, timeout=5.0):
@@ -21,6 +22,13 @@ def _wait_finished(rec, timeout=5.0):
     while not rec.finished and time.monotonic() < deadline:
         time.sleep(0.01)
     assert rec.finished
+
+
+def _wait_until(cond, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not cond() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert cond()
 
 
 class _FailOnceCamera(FakeCamera):
@@ -87,6 +95,31 @@ class _EndlessCamera(FakeCamera):
     @finished.setter
     def finished(self, value):
         pass
+
+
+class _SilentCamera(_EndlessCamera):
+    """open() 成功，但 read() 永遠逾時回 None（USB 接觸不良）。skip_reason 照 OrbbecCamera：跳過幀時寫原因。"""
+
+    skip_reason = None
+
+    def read(self, timeout_ms):
+        time.sleep(min(timeout_ms, 20) / 1000)
+        return None
+
+
+class _TrackedCamera(_CountingCamera):
+    """記錄相機現在是開著還是關著：open() 完成才算開、close() 就算關。"""
+
+    is_open = False
+
+    def open(self):
+        result = super().open()
+        self.is_open = True
+        return result
+
+    def close(self):
+        self.is_open = False
+        super().close()
 
 
 class _ScriptedWindow:
@@ -446,6 +479,111 @@ def test_cli_exits_2_when_output_folder_unusable(tiny_tum, tmp_path, monkeypatch
     monkeypatch.setattr("scan.record.SegmentWriter", full)
     rc = main(["record", "--fake", str(tiny_tum), "--out", str(tmp_path / "out"), "--auto-start", "--no-preview"])
     assert rc == 2 and "開不了輸出資料夾" in capsys.readouterr().out
+
+
+# ---- 總審查修正：相機收不到影像時要警告、並以錯誤結束 ----
+
+
+def test_silent_camera_warns_after_two_seconds(tiny_tum, tmp_path):
+    rec = Recorder(_SilentCamera(tiny_tum), RecordConfig(tmp_path))
+    rec.start(segment="walk")
+    try:
+        t0 = time.monotonic()
+        assert "noframe" not in [w.key for w in current_warns(rec, rec.health, t0)]  # 剛開機，還沒超過 2 秒
+        warns = current_warns(rec, rec.health, t0 + 3.0)  # 一直沒影像、過了 3 秒（時間用傳的，測試不用真的睡）
+        assert re.fullmatch(r"[3-9] 秒沒收到影像", next(w.text for w in warns if w.key == "noframe"))
+    finally:
+        summary = rec.stop()
+    assert summary["frames"] == 0 and summary["error"] is None  # 這就是原本的靜默：沒有錯誤、沒有警告，只有 0 幀
+
+
+def test_no_frame_warning_appends_camera_skip_reason(tiny_tum, tmp_path):
+    cam = _SilentCamera(tiny_tum)
+    cam.skip_reason = "color 格式是 RGB，不是 MJPG"
+    rec = Recorder(cam, RecordConfig(tmp_path))
+    rec.start()
+    try:
+        t0 = time.monotonic()
+        quiet = current_warns(rec, rec.health, t0)  # 還沒超過 2 秒：原因不會單獨冒出來
+        assert quiet == []
+        text = next(w.text for w in current_warns(rec, rec.health, t0 + 3.0) if w.key == "noframe")
+    finally:
+        rec.stop()
+    assert re.fullmatch(r"[3-9] 秒沒收到影像：color 格式是 RGB，不是 MJPG", text)
+
+
+def test_midstream_stall_does_not_show_stale_blur_and_depth(tiny_tum, tmp_path, monkeypatch):
+    seen = {}
+
+    def fake_compose(color, depth, lines, warns, recording):
+        seen.update(lines=lines, warns=[w.key for w in warns])
+        return np.zeros((2, 2, 3), np.uint8)
+
+    monkeypatch.setattr("scan.preview.compose", fake_compose)
+    rec = Recorder(_EndlessCamera(tiny_tum, speed=50.0), RecordConfig(tmp_path))  # 播完 3 幀後 read() 一直回 None
+    rec.start()
+    beeper = Beeper(play=lambda: None)
+    try:
+        _wait_until(lambda: rec.latest() is not None and rec.latest().index == 2)
+        last = rec.health.last_frame_t
+        _show(_StubWindow(), rec, rec.health, beeper, last + 0.5)  # 還有影像時：量得到清晰度（這張假圖是平的，所以「糊」）
+        assert "blur" in seen["warns"] and "清晰度 0　有效深度 100%" in seen["lines"][2]
+        _show(_StubWindow(), rec, rec.health, beeper, last + 3.0)  # 斷流 3 秒：預覽還是最後一幀，數字不能還當成正常
+    finally:
+        rec.stop()
+    assert "noframe" in seen["warns"] and not {"blur", "depth"} & set(seen["warns"])
+    assert "清晰度 ?　有效深度 ?" in seen["lines"][2]
+
+
+def test_cli_exits_1_and_names_the_segment_when_no_frames_arrive(tiny_tum, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("scan.record.make_camera", lambda args: _SilentCamera(args.fake))
+    rc = main(
+        ["record", "--fake", str(tiny_tum), "--out", str(tmp_path),
+         "--auto-start", "--no-preview", "--name", "x", "--seconds", "0.3"]
+    )
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "這一段沒有錄到任何影像：x-01（檢查 USB 線與相機）" in out
+    assert len(list(tmp_path.glob("*_x-01"))) == 1  # 空的那一段照常收尾
+
+
+def test_cli_with_frames_prints_no_empty_segment_line(tiny_tum, tmp_path, capsys):
+    rc = main(
+        ["record", "--fake", str(tiny_tum), "--speed", "50", "--out", str(tmp_path),
+         "--auto-start", "--no-preview", "--name", "x"]
+    )
+    assert rc == 0 and "沒有錄到任何影像" not in capsys.readouterr().out
+
+
+def test_report_names_only_the_empty_segment(capsys):
+    # 第 1 段錄到影像、第 2 段沒有：結束碼 1，只點名第 2 段（None = stop() 時沒有段在錄）
+    seg = {"drops": 0, "seconds": 1.0}
+    summaries = [{**seg, "name": "x-01", "path": "/d/a_x-01", "frames": 2}, {**seg, "name": "x-02", "path": "/d/b_x-02", "frames": 0}, None]
+    assert _report(SimpleNamespace(errors=[]), summaries) == 1
+    out = capsys.readouterr().out
+    assert "這一段沒有錄到任何影像：x-02（檢查 USB 線與相機）" in out and "x-01（檢查" not in out
+    assert _report(SimpleNamespace(errors=[]), summaries[:1] + [None]) == 0  # 每一段都有影像、沒出錯：結束碼 0
+    assert _report(SimpleNamespace(errors=["相機錯誤：USB 掉了"]), summaries[:1]) == 1  # 原本就有的規則：出過錯一律 1
+
+
+def test_stop_during_slow_reopen_closes_the_camera_that_just_opened(tiny_tum, tmp_path):
+    """stop() 等相機執行緒 3 秒就放棄、自己 close()；那時重開還沒完成的話，open() 回來之後相機會一直開著。"""
+    cam = _TrackedCamera(tiny_tum, fail_on_read=1, speed=1.0)
+    cam.gate.clear()  # 重開（第 2 次 open）卡住，模擬 USB 重新枚舉很慢（真相機約 4 秒）
+    rec = Recorder(cam, RecordConfig(tmp_path))
+    rec.start()
+    camera_thread = rec._threads[0]
+    try:
+        _wait_until(lambda: cam.opens == 2)  # 讀取失敗 1 秒後開始重開，卡在 open() 裡
+        rec._stop.set()  # stop() 做的事：叫停；等 3 秒沒等到就自己 close() 往下走（這裡不真的等那 3 秒）
+        cam.close()
+        cam.gate.set()  # 這時重開才完成
+        camera_thread.join(timeout=5)
+        assert not camera_thread.is_alive()
+        assert cam.is_open is False  # 相機執行緒看到已經叫停，要把剛開起來的關掉
+    finally:
+        cam.gate.set()
+        rec.stop()
 
 
 # ---- owner.chown_back：只有 sudo 跑才會動作，平常測試碰不到 ----
