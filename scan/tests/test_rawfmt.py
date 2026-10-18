@@ -1,4 +1,6 @@
+import json
 from datetime import datetime
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -73,3 +75,53 @@ def test_write_frame_rejects_wrong_depth_type(tmp_path, small_calib):
             "idx,color_dev_us,depth_dev_us,color_global_us,depth_global_us,color_sys_us",
         ]
     w.close({})
+
+
+def _closed_segment(root: Path, calib) -> Path:
+    w = SegmentWriter(root, "torn", calib, {"device": "fake"}, now=datetime(2026, 10, 19, 9, 0, 0))
+    for i in range(3):
+        ok, jpg = cv2.imencode(".jpg", np.zeros((48, 64, 3), np.uint8))
+        assert ok
+        w.write_frame(FrameRow(i, 1000 * i, 1000 * i, 2000 * i, 2000 * i, 3000 * i), jpg.tobytes(), np.zeros((48, 64), np.uint16))
+    w.close({"frames": 3})
+    return w.path
+
+
+def test_reader_skips_torn_rows(tmp_path, small_calib):
+    path = _closed_segment(tmp_path, small_calib)
+    with (path / "frames.csv").open("a") as fh:
+        fh.write("7,123")  # 斷電：最後一行只寫了一半，沒有換行
+    with (path / "accel.csv").open("a") as fh:
+        fh.write("1000,2000,0.1,9.8,0.2\n")  # 完整的一筆
+        fh.write("1.0,2")  # 另一筆寫了一半
+    r = SegmentReader(path)
+    assert [f.idx for f in r.frames] == [0, 1, 2]
+    assert r.skipped == 1
+    assert r.imu("accel").shape == (1, 5)
+
+
+def test_reader_survives_empty_meta(tmp_path, small_calib):
+    path = _closed_segment(tmp_path, small_calib)
+    (path / "meta.json").write_text("")  # 磁碟滿時可能被截成空檔
+    r = SegmentReader(path)
+    assert [f.idx for f in r.frames] == [0, 1, 2]
+    assert r.meta == {}
+
+
+def test_meta_write_failure_keeps_old_meta(tmp_path, small_calib, monkeypatch):
+    w = SegmentWriter(tmp_path, "full", small_calib, {"device": "fake"})
+    before = (w.path / "meta.json").read_text()
+    real_write_text = Path.write_text
+
+    def disk_full(self, *args, **kwargs):
+        if self.name == "meta.json.tmp":
+            raise OSError(28, "No space left on device")
+        return real_write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", disk_full)
+    with pytest.raises(OSError):
+        w.close({"frames": 0})
+    assert all(a._f.closed for a in (w.frames, w.accel, w.gyro, w.events))  # 收尾失敗也要把 CSV 關掉
+    after = (w.path / "meta.json").read_text()
+    assert after == before
+    assert json.loads(after)["device"] == "fake"

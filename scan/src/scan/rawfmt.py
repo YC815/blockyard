@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 import threading
 from dataclasses import astuple, dataclass, fields
@@ -109,22 +110,61 @@ class SegmentWriter:
         self.events.write((t_sys_us, name, detail))
 
     def close(self, summary: dict) -> None:
-        self.meta["summary"] = summary
-        self._write_meta()
-        for a in (self.frames, self.accel, self.gyro, self.events):
-            a.close()
+        try:
+            self.meta["summary"] = summary
+            self._write_meta()
+        finally:  # meta 寫失敗（磁碟滿）也要把 CSV 關掉
+            for a in (self.frames, self.accel, self.gyro, self.events):
+                a.close()
 
     def _write_meta(self) -> None:
-        (self.path / "meta.json").write_text(json.dumps(self.meta, indent=2, ensure_ascii=False))
+        """先寫暫存檔再換名：寫到一半磁碟滿，舊的 meta.json 還在，不會變成空檔。"""
+        tmp = self.path / "meta.json.tmp"
+        tmp.write_text(json.dumps(self.meta, indent=2, ensure_ascii=False))
+        os.replace(tmp, self.path / "meta.json")
+
+
+def _read_meta(path: Path) -> dict:
+    """meta 只是說明資料：不存在或壞掉就當空的，不能讓整段讀不了。"""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _frame_row(cells: list[str]) -> FrameRow:
+    return FrameRow(*map(int, cells))
+
+
+def _imu_row(cells: list[str]) -> tuple[float, ...]:
+    return tuple(map(float, cells))
+
+
+def _parse_row(cells: list[str], width: int, parse):
+    """欄位數對、每欄都轉得動才回傳，否則 None。斷電留下的半行就是這種列。"""
+    if len(cells) != width:
+        return None
+    try:
+        return parse(cells)
+    except ValueError:
+        return None
+
+
+def _read_csv(path: Path, width: int, parse) -> tuple[list, int]:
+    """讀 CSV（跳過表頭），回傳 (合格的列, 略過的列數)。"""
+    with path.open(newline="") as f:
+        cells = list(csv.reader(f))[1:]
+    parsed = [_parse_row(c, width, parse) for c in cells]
+    rows = [p for p in parsed if p is not None]
+    return rows, len(parsed) - len(rows)
 
 
 class SegmentReader:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.calib = Calib.load(self.path / "calib.json")
-        self.meta = json.loads((self.path / "meta.json").read_text())
-        with (self.path / FRAMES_CSV).open(newline="") as f:
-            rows = [FrameRow(*map(int, r)) for r in list(csv.reader(f))[1:] if r]
+        self.meta = _read_meta(self.path / "meta.json")
+        rows, self.skipped = _read_csv(self.path / FRAMES_CSV, len(FRAMES_HEADER), _frame_row)
         self.frames = sorted(rows, key=lambda r: r.idx)
 
     def color_bytes(self, idx: int) -> bytes:
@@ -143,9 +183,8 @@ class SegmentReader:
         return img
 
     def imu(self, kind: str) -> np.ndarray:
-        """N×5：t_dev_us, t_global_us, x, y, z，依 t_dev_us 排序。"""
+        """N×5：t_dev_us, t_global_us, x, y, z，依 t_dev_us 排序。壞掉的列略過。"""
         path = self.path / (ACCEL_CSV if kind == "accel" else GYRO_CSV)
-        with path.open(newline="") as f:
-            rows = [tuple(map(float, r)) for r in list(csv.reader(f))[1:] if r]
+        rows, _ = _read_csv(path, len(IMU_HEADER), _imu_row)
         arr = np.array(rows, dtype=np.float64).reshape(-1, 5)
         return arr[np.argsort(arr[:, 0], kind="stable")]
