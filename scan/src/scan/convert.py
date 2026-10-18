@@ -58,6 +58,21 @@ def convert(seg_dir: Path, out_dir: Path, size=(640, 360), every: int = 1, progr
         raise ValueError(f"{seg_dir} 沒有任何幀")
     if out_dir.exists() and any(out_dir.iterdir()):
         raise FileExistsError(f"{out_dir} 已存在且不是空的")
+    # 全部寫進旁邊的 .partial，寫完才換成 out_dir；任何例外（含 Ctrl-C）都整個刪掉，不留半成品
+    tmp = out_dir.with_name(out_dir.name + ".partial")
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        n = _write_output(r, seg_dir, tmp, size, every, progress)
+        if out_dir.exists():
+            out_dir.rmdir()  # 前面已確認是空的
+        tmp.rename(out_dir)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return n
+
+
+def _write_output(r: SegmentReader, seg_dir: Path, out_dir: Path, size, every: int, progress) -> int:
     rgb_dir, depth_dir = out_dir / "rgb_sync", out_dir / "depth_sync"
     rgb_dir.mkdir(parents=True)
     depth_dir.mkdir()
@@ -66,20 +81,29 @@ def convert(seg_dir: Path, out_dir: Path, size=(640, 360), every: int = 1, progr
     maps = undistort_maps(color, r.calib.color.distortion)
     aligner = DepthAligner(r.calib.depth, r.calib.depth_to_color, out_intr)
     frames = r.frames[::every]
-    n = 0
+    n = bad = 0
     for row in frames:
         name = stamp_name(row)
         if (rgb_dir / f"{name}.jpg").exists():
             progress(f"略過重複時間戳 {name}（幀 {row.idx}）")
             continue
-        bgr = undistort(r.color(row.idx), maps)
+        try:  # 斷電時列可能寫進去了、影像檔卻是空的或截斷的：讀不到就略過這一幀，兩邊都不寫
+            img, depth = r.color(row.idx), r.depth(row.idx)
+        except (OSError, ValueError):
+            bad += 1
+            continue
+        bgr = undistort(img, maps)
         if (bgr.shape[1], bgr.shape[0]) != tuple(size):
             bgr = cv2.resize(bgr, tuple(size), interpolation=cv2.INTER_AREA)
         cv2.imwrite(str(rgb_dir / f"{name}.jpg"), bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])
-        cv2.imwrite(str(depth_dir / f"{name}.png"), aligner(r.depth(row.idx)))
+        cv2.imwrite(str(depth_dir / f"{name}.png"), aligner(depth))
         n += 1
         if n % 300 == 0:
             progress(f"{n}/{len(frames)}")
+    if bad:
+        progress(f"略過 {bad} 幀讀不到的影像")
+    if n == 0:
+        raise ValueError(f"{seg_dir} 的影像都讀不到")
     (out_dir / "calibration.yaml").write_text(calibration_yaml(out_intr))
     for f in ("accel.csv", "gyro.csv", "meta.json", "calib.json"):
         if (seg_dir / f).exists():

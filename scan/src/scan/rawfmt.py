@@ -171,7 +171,10 @@ class SegmentReader:
         return (self.path / "color" / f"{idx:06d}.jpg").read_bytes()
 
     def color(self, idx: int) -> np.ndarray:
-        img = cv2.imdecode(np.frombuffer(self.color_bytes(idx), np.uint8), cv2.IMREAD_COLOR)
+        data = self.color_bytes(idx)
+        if not data:  # cv2.imdecode 對空 buffer 會丟 cv2.error，不是 ValueError
+            raise ValueError(f"color 幀 {idx} 是空檔")
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             raise ValueError(f"color 幀 {idx} 解碼失敗")
         return img
