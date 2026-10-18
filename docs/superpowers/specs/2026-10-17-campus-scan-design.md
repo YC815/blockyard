@@ -66,12 +66,12 @@ scaner_school/
 
 ### 2. RTAB-Map 主路線
 
-- 安裝 `/Applications/RTABMap.app`（0.23.8 Tahoe Apple Silicon dmg）；離線工具用 Homebrew `rtabmap` 或 app 內附工具（實作時確認）。
-- `rtabmap/live.ini`：Orbbec 驅動、color 640×480（硬體 D2C）、depth 848×480、IMU 開、每一幀都存進 db（回家可重算 odometry）、loop 驗證門檻調嚴（避免長得一樣的教室接錯）、深度上限 6 m、即時顯示降解析省 CPU。確切 key 依 RTAB-Map 原始碼填寫。
+- 安裝 `/Applications/RTABMap.app`（0.23.8 Tahoe Apple Silicon dmg）；離線工具用 app 內附的 `Contents/bin`（要帶 DYLD 環境變數，`scan rtab` 自動處理）。
+- 參數單一來源 `rtabmap/params.toml`（`scan rtab live-ini` 寫進 `data/rtabmap_home/.rtabmap/rtabmap.ini`）：Orbbec 驅動、color 640×480（硬體 D2C）、depth 848×480、IMU 開、限 15 fps（odometry 跟得上、無風扇筆電不易降頻）、odometry 處理到的每一幀都成為節點存進 db（回家可重算 odometry）、特徵深度上限 6 m（`Vis/MaxDepth`）。loop 驗證維持 RTAB-Map 預設（TUM 端到端 ATE 1.3–2.2 cm；調嚴會漏掉真的 loop，漂移無法回家補救），週一試掃若接錯再調 `Vis/MinInliers`、`RGBD/OptimizeMaxError`，接錯的 loop 回家用 databaseViewer 刪。確切 key 已依 RTAB-Map 0.23.8 原始碼核對。
 - `start.command` → `scripts/start.sh`：
   1. 檢查相機沒被佔（風阻遊戲 port 8000、閃身步 port 8765、`scan record`、OrbbecViewer）。
   2. `sudo -v` 並在背景續期；`caffeinate -dimsu -w`。
-  3. 備份使用者原有的 RTAB-Map ini，套用 `live.ini`；資料庫輸出到 `data/db/`。
+  3. 以 `HOME=data/rtabmap_home` 啟動 RTAB-Map，設定與暫存都留在專案裡，不動使用者原本的 `~/.rtabmap`；資料庫輸出到 `data/db/`。
   4. 以 root 執行 `/Applications/RTABMap.app/Contents/MacOS/RTABMap`。
   5. 結束時 `chown -R` 把 root 寫出的檔案還給使用者。
 
@@ -169,10 +169,10 @@ scaner_school/
 | 風險 | 對策 |
 | --- | --- |
 | RTAB-Map 的 Orbbec 驅動開不了 336L（只測過 Astra 2、color 固定要 RGB 格式） | 改 color 解析度再試；不行就用 `scan record` 備援 |
-| 無風扇降頻 → 掉幀 → 跟丟 | live.ini 降解析與頻率；狀態列顯示降頻；備援工具負載低 |
+| 無風扇降頻 → 掉幀 → 跟丟 | 限 15 fps；狀態列顯示降頻；備援工具負載低 |
 | 室內邊走邊拍運動模糊 | SOP 慢走慢轉；doctor 檢查曝光屬性能否設定並在備援工具中壓低上限 |
-| 長得一樣的教室接錯 loop | 調嚴 loop 門檻；databaseViewer 人工刪除 |
+| 長得一樣的教室接錯 loop | 週一試掃確認；databaseViewer 人工刪除；必要時調嚴 `Vis/MinInliers`、`RGBD/OptimizeMaxError` |
 | 白牆、玻璃、反光地板 | SOP 避開；接受破洞 |
-| 備援路線 RTAB-Map 用不到 IMU → 地圖歪 | build 的地板校正 |
+| 備援路線 RTAB-Map 用不到 IMU → 地圖歪（地圖的「上」是每段第一幀相機的上方） | 每段開頭相機水平對前方 2 秒；build 的地板校正（≤ 25°） |
 | 全校網格太大、16GB 不夠 | 分段匯出、限制面數、切塊 |
 | 隱私 | 挑沒人時掃；公開前取得學校同意 |
