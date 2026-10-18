@@ -125,3 +125,33 @@ def test_meta_write_failure_keeps_old_meta(tmp_path, small_calib, monkeypatch):
     after = (w.path / "meta.json").read_text()
     assert after == before
     assert json.loads(after)["device"] == "fake"
+
+
+def test_reader_missing_meta_is_empty(tmp_path, small_calib):
+    path = _closed_segment(tmp_path, small_calib)
+    (path / "meta.json").unlink()
+    r = SegmentReader(path)
+    assert [f.idx for f in r.frames] == [0, 1, 2]
+    assert r.meta == {}
+
+
+def test_reader_missing_segment_folder_says_not_a_segment(tmp_path):
+    with pytest.raises(FileNotFoundError, match="不是錄影段：缺 calib.json"):
+        SegmentReader(tmp_path / "nope")
+
+
+def test_reader_missing_frames_csv_names_the_file(tmp_path, small_calib):
+    path = _closed_segment(tmp_path, small_calib)
+    (path / "frames.csv").unlink()
+    with pytest.raises(FileNotFoundError, match="不是錄影段：缺 frames.csv"):
+        SegmentReader(path)
+
+
+def test_reader_calib_missing_field_names_file_and_field(tmp_path, small_calib):
+    path = _closed_segment(tmp_path, small_calib)
+    p = path / "calib.json"
+    d = json.loads(p.read_text())
+    del d["depth_to_color"]
+    p.write_text(json.dumps(d))
+    with pytest.raises(ValueError, match="calib.json 格式錯誤：缺欄位 depth_to_color"):
+        SegmentReader(path)

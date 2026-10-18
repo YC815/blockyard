@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 
 import cv2
@@ -20,6 +21,22 @@ def raw_segment(tmp_path, small_calib):
     w.write_imu("accel", [])
     w.close({"frames": 3})
     return w.path
+
+
+def _frame_names(out):
+    rgb = sorted(p.name for p in (out / "rgb_sync").iterdir())
+    depth = sorted(p.name.replace(".png", ".jpg") for p in (out / "depth_sync").iterdir())
+    return rgb, depth
+
+
+def _drop_calib_key(seg, *keys):
+    p = seg / "calib.json"
+    d = json.loads(p.read_text())
+    node = d
+    for k in keys[:-1]:
+        node = node[k]
+    del node[keys[-1]]
+    p.write_text(json.dumps(d))
 
 
 def test_stamp_name_prefers_global():
@@ -75,12 +92,6 @@ def test_convert_reports_skipped_frame_rows(raw_segment, tmp_path):
     assert "frames.csv 有 1 行壞掉，已略過" in msgs
 
 
-def _frame_names(out):
-    rgb = sorted(p.name for p in (out / "rgb_sync").iterdir())
-    depth = sorted(p.name.replace(".png", ".jpg") for p in (out / "depth_sync").iterdir())
-    return rgb, depth
-
-
 def test_convert_skips_frame_with_empty_color(raw_segment, tmp_path):
     (raw_segment / "color" / "000001.jpg").write_bytes(b"")  # 斷電：frames.csv 那一列寫進去了，影像是空的
     msgs = []
@@ -88,7 +99,7 @@ def test_convert_skips_frame_with_empty_color(raw_segment, tmp_path):
     assert convert(raw_segment, out, size=(32, 24), progress=msgs.append) == 2
     rgb, depth = _frame_names(out)
     assert rgb == depth == ["1700000000.000000.jpg", "1700000000.066666.jpg"]
-    assert any("略過 1 幀" in m for m in msgs)
+    assert "略過 1 幀讀不到的影像" in msgs
 
 
 def test_convert_skips_frame_with_empty_depth(raw_segment, tmp_path):
@@ -98,7 +109,7 @@ def test_convert_skips_frame_with_empty_depth(raw_segment, tmp_path):
     assert convert(raw_segment, out, size=(32, 24), progress=msgs.append) == 2
     rgb, depth = _frame_names(out)
     assert rgb == depth == ["1700000000.000000.jpg", "1700000000.066666.jpg"]  # 壞的那幀兩邊都不留，成對
-    assert any("略過 1 幀" in m for m in msgs)
+    assert "略過 1 幀讀不到的影像" in msgs
 
 
 def test_convert_all_unreadable_raises_and_leaves_nothing(raw_segment, tmp_path):
@@ -111,19 +122,20 @@ def test_convert_all_unreadable_raises_and_leaves_nothing(raw_segment, tmp_path)
     assert not (tmp_path / "out.partial").exists()
 
 
-def test_failed_convert_leaves_no_partial_output(raw_segment, tmp_path, monkeypatch):
+@pytest.mark.parametrize("fail_on", [1, 2, 3])  # 1、3 是 rgb，2 是 depth
+def test_failed_convert_leaves_no_partial_output(raw_segment, tmp_path, monkeypatch, fail_on):
     real_imwrite = cv2.imwrite
     calls = []
 
-    def disk_full_on_third(path, img, *args):
+    def full_disk(path, img, *args):  # OpenCV 寫失敗時只回 False，不丟例外
         calls.append(path)
-        if len(calls) == 3:
-            raise OSError(28, "No space left on device")
+        if len(calls) == fail_on:
+            return False
         return real_imwrite(path, img, *args)
 
-    monkeypatch.setattr("scan.convert.cv2.imwrite", disk_full_on_third)
+    monkeypatch.setattr("scan.convert.cv2.imwrite", full_disk)
     out = tmp_path / "out"
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="寫不進"):
         convert(raw_segment, out, size=(32, 24), progress=lambda *_: None)
     assert not out.exists()
     assert not list(tmp_path.glob("*.partial"))
@@ -145,3 +157,77 @@ def test_convert_into_empty_existing_dir(raw_segment, tmp_path):
     assert convert(raw_segment, out, size=(32, 24), progress=lambda *_: None) == 3
     assert (out / "calibration.yaml").exists()
     assert not (tmp_path / "out.partial").exists()
+
+
+def test_convert_rejects_every_below_one(raw_segment, tmp_path):
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="1 以上"):
+        convert(raw_segment, out, size=(32, 24), every=0, progress=lambda *_: None)
+    assert not out.exists()
+
+
+def test_convert_rejects_non_positive_size(raw_segment, tmp_path):
+    with pytest.raises(ValueError, match="大於 0"):
+        convert(raw_segment, tmp_path / "out", size=(0, 24), progress=lambda *_: None)
+
+
+def test_convert_rejects_color_size_mismatch(raw_segment, tmp_path):
+    for i in range(3):  # 影像 32x24，calib.json 寫的是 64x48：這是設定錯誤，不是壞幀
+        _, jpg = cv2.imencode(".jpg", np.full((24, 32, 3), 100, np.uint8))
+        (raw_segment / "color" / f"{i:06d}.jpg").write_bytes(jpg.tobytes())
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="color 影像 32x24 和 calib.json 的 64x48 不一致"):
+        convert(raw_segment, out, size=(32, 24), progress=lambda *_: None)
+    assert not out.exists()
+
+
+def test_cli_missing_segment_folder_is_one_clear_line(tmp_path, capsys):
+    seg = tmp_path / "nope"
+    assert main(["convert", str(seg), "--out", str(tmp_path / "out")]) == 2
+    assert capsys.readouterr().out.splitlines() == [f"轉檔失敗：{seg} 不是錄影段：缺 calib.json"]
+
+
+def test_cli_missing_frames_csv_is_one_clear_line(raw_segment, tmp_path, capsys):
+    (raw_segment / "frames.csv").unlink()
+    assert main(["convert", str(raw_segment), "--out", str(tmp_path / "out")]) == 2
+    assert capsys.readouterr().out.splitlines() == [f"轉檔失敗：{raw_segment} 不是錄影段：缺 frames.csv"]
+
+
+def test_cli_calib_without_depth_to_color_names_the_field(raw_segment, tmp_path, capsys):
+    _drop_calib_key(raw_segment, "depth_to_color")
+    assert main(["convert", str(raw_segment), "--out", str(tmp_path / "out")]) == 2
+    assert capsys.readouterr().out.splitlines() == [
+        f"轉檔失敗：{raw_segment / 'calib.json'} 格式錯誤：缺欄位 depth_to_color"
+    ]
+
+
+def test_cli_intrinsics_without_cy_names_the_field(raw_segment, tmp_path, capsys):
+    _drop_calib_key(raw_segment, "color", "intrinsics", "cy")
+    assert main(["convert", str(raw_segment), "--out", str(tmp_path / "out")]) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1 and lines[0].startswith(f"轉檔失敗：{raw_segment / 'calib.json'} 格式錯誤：")
+    assert "cy" in lines[0]
+
+
+def test_cli_output_folder_not_empty_is_one_clear_line(raw_segment, tmp_path, capsys):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "x").write_text("x")
+    assert main(["convert", str(raw_segment), "--out", str(out)]) == 2
+    assert capsys.readouterr().out.splitlines() == [f"轉檔失敗：{out} 已存在且不是空的"]
+
+
+@pytest.mark.parametrize("bad", ["0", "-1", "abc"])
+def test_cli_every_must_be_a_positive_integer(raw_segment, tmp_path, capsys, bad):
+    with pytest.raises(SystemExit) as exc:
+        main(["convert", str(raw_segment), "--out", str(tmp_path / "out"), "--every", bad])
+    assert exc.value.code == 2
+    assert "--every 要是 1 以上的整數" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("bad", ["640", "640x0", "axb", "640x360x2"])
+def test_cli_size_must_be_wxh(raw_segment, tmp_path, capsys, bad):
+    with pytest.raises(SystemExit) as exc:
+        main(["convert", str(raw_segment), "--out", str(tmp_path / "out"), "--size", bad])
+    assert exc.value.code == 2
+    assert "--size 要寫成 寬x高，例如 640x360" in capsys.readouterr().err

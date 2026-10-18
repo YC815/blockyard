@@ -124,6 +124,15 @@ class SegmentWriter:
         os.replace(tmp, self.path / "meta.json")
 
 
+def _load_calib(path: Path) -> Calib:
+    try:
+        return Calib.load(path)
+    except KeyError as e:
+        raise ValueError(f"{path} 格式錯誤：缺欄位 {e.args[0]}") from e
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{path} 格式錯誤：{e}") from e
+
+
 def _read_meta(path: Path) -> dict:
     """meta 只是說明資料：不存在或壞掉就當空的，不能讓整段讀不了。"""
     try:
@@ -162,7 +171,10 @@ def _read_csv(path: Path, width: int, parse) -> tuple[list, int]:
 class SegmentReader:
     def __init__(self, path: Path):
         self.path = Path(path)
-        self.calib = Calib.load(self.path / "calib.json")
+        for name in ("calib.json", FRAMES_CSV):
+            if not (self.path / name).exists():
+                raise FileNotFoundError(f"{self.path} 不是錄影段：缺 {name}")
+        self.calib = _load_calib(self.path / "calib.json")
         self.meta = _read_meta(self.path / "meta.json")
         rows, self.skipped = _read_csv(self.path / FRAMES_CSV, len(FRAMES_HEADER), _frame_row)
         self.frames = sorted(rows, key=lambda r: r.idx)

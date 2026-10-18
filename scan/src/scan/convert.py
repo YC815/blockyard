@@ -5,6 +5,7 @@ color 先去畸變再縮到輸出尺寸；depth 用軟體 D2C 對齊到去畸變
 
 from __future__ import annotations
 
+import argparse
 import shutil
 from pathlib import Path
 
@@ -50,6 +51,10 @@ def calibration_yaml(intr: Intrinsics, name: str = "rgb") -> str:
 
 
 def convert(seg_dir: Path, out_dir: Path, size=(640, 360), every: int = 1, progress=print) -> int:
+    if every < 1:
+        raise ValueError("every 要是 1 以上")
+    if min(size) < 1:
+        raise ValueError("size 的寬跟高都要大於 0")
     seg_dir, out_dir = Path(seg_dir), Path(out_dir)
     r = SegmentReader(seg_dir)
     if r.skipped:
@@ -72,15 +77,34 @@ def convert(seg_dir: Path, out_dir: Path, size=(640, 360), every: int = 1, progr
     return n
 
 
+def _imwrite(path: Path, img, params=()) -> None:
+    # OpenCV 寫檔失敗（磁碟滿、EFBIG 等）只回 False，不丟例外，要自己檢查
+    if not cv2.imwrite(str(path), img, list(params)):
+        raise OSError(f"寫不進 {path}")
+
+
+def _first_color(r: SegmentReader, frames):
+    for row in frames:
+        try:
+            return r.color(row.idx)
+        except (OSError, ValueError):
+            pass
+    return None
+
+
 def _write_output(r: SegmentReader, seg_dir: Path, out_dir: Path, size, every: int, progress) -> int:
+    color = r.calib.color.intrinsics
+    frames = r.frames[::every]
+    first = _first_color(r, frames)
+    if first is not None and first.shape[:2] != (color.height, color.width):  # 設定錯誤，不是壞幀
+        h, w = first.shape[:2]
+        raise ValueError(f"color 影像 {w}x{h} 和 calib.json 的 {color.width}x{color.height} 不一致")
     rgb_dir, depth_dir = out_dir / "rgb_sync", out_dir / "depth_sync"
     rgb_dir.mkdir(parents=True)
     depth_dir.mkdir()
-    color = r.calib.color.intrinsics
     out_intr = color.scaled(*size)
     maps = undistort_maps(color, r.calib.color.distortion)
     aligner = DepthAligner(r.calib.depth, r.calib.depth_to_color, out_intr)
-    frames = r.frames[::every]
     n = bad = 0
     for row in frames:
         name = stamp_name(row)
@@ -95,8 +119,8 @@ def _write_output(r: SegmentReader, seg_dir: Path, out_dir: Path, size, every: i
         bgr = undistort(img, maps)
         if (bgr.shape[1], bgr.shape[0]) != tuple(size):
             bgr = cv2.resize(bgr, tuple(size), interpolation=cv2.INTER_AREA)
-        cv2.imwrite(str(rgb_dir / f"{name}.jpg"), bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])
-        cv2.imwrite(str(depth_dir / f"{name}.png"), aligner(depth))
+        _imwrite(rgb_dir / f"{name}.jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        _imwrite(depth_dir / f"{name}.png", aligner(depth))
         n += 1
         if n % 300 == 0:
             progress(f"{n}/{len(frames)}")
@@ -111,9 +135,17 @@ def _write_output(r: SegmentReader, seg_dir: Path, out_dir: Path, size, every: i
     return n
 
 
+def _every(s: str) -> int:
+    if not s.isdecimal() or int(s) < 1:
+        raise argparse.ArgumentTypeError("--every 要是 1 以上的整數")
+    return int(s)
+
+
 def _size(s: str) -> tuple[int, int]:
-    w, h = s.lower().split("x")
-    return int(w), int(h)
+    parts = s.lower().split("x")
+    if len(parts) == 2 and all(p.isdecimal() and int(p) > 0 for p in parts):
+        return int(parts[0]), int(parts[1])
+    raise argparse.ArgumentTypeError("--size 要寫成 寬x高，例如 640x360")
 
 
 def add_parser(sub) -> None:
@@ -121,12 +153,16 @@ def add_parser(sub) -> None:
     p.add_argument("segment", type=Path, help="data/raw/ 底下的一段")
     p.add_argument("--out", type=Path, help="輸出資料夾（預設 data/rtabmap_in/<段>）")
     p.add_argument("--size", type=_size, default=(640, 360), help="輸出解析度，預設 640x360")
-    p.add_argument("--every", type=int, default=1, help="每 N 幀取 1 幀")
+    p.add_argument("--every", type=_every, default=1, help="每 N 幀取 1 幀")
     p.set_defaults(run=run)
 
 
 def run(args) -> int:
     out = args.out or DATA / "rtabmap_in" / args.segment.name
-    n = convert(args.segment, out, size=args.size, every=args.every)
+    try:
+        n = convert(args.segment, out, size=args.size, every=args.every)
+    except (OSError, ValueError) as e:
+        print(f"轉檔失敗：{e}")
+        return 2
     print(f"完成：{n} 幀 → {out}")
     return 0
