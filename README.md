@@ -48,8 +48,8 @@ caffeinate -i scan/.venv/bin/scan build data/export/合併 --name 場景名   # 
 備援路線（`record.command` 錄的）前面先轉檔，`scan convert` 一律加 `--every 2`：
 
 ```bash
-scan/.venv/bin/scan convert data/raw/<資料夾> --every 2   # 備援錄 30 fps，抽成 15 fps，幀數才和主路線同量級
-scan/.venv/bin/scan rtab record-images data/rtabmap_in/<資料夾>
+caffeinate -i scan/.venv/bin/scan convert data/raw/<資料夾> --every 2   # 備援錄 30 fps，抽成 15 fps，幀數才和主路線同量級
+caffeinate -i scan/.venv/bin/scan rtab record-images data/rtabmap_in/<資料夾>
 caffeinate -i scan/.venv/bin/scan rtab reprocess data/db/<資料夾>_raw.db --out data/db/<資料夾>.db --odom
 ```
 

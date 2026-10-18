@@ -76,10 +76,12 @@
   - 意思：上一段沒存好（當掉，或救回後沒改名），`rtabmap.tmp.db` 還在。
   - 按 **Yes** 救回：先跳進度視窗，再跳「Save recovered database」存檔視窗。檔名（預設 `recovered.db`）改成**上一段**的段名，存進 `data/db/`。
   - 存完不會自動開新的一段。再按一次 File → New database，回到第 2 步。
+  - 存檔視窗按了取消：救回的內容還留在 `data/db/rtabmap.tmp.db`。在終端機打 `mv -n data/db/rtabmap.tmp.db data/db/<上一段段名>.db` 改名（`-n`：同名檔已存在就不蓋掉）。
   - **絕不按 Ignore**：它會把上一段刪掉。
   - 按 No：什麼都不做，也開不了新的一段。
 - 忘了 Close database 就直接關視窗：會跳出同一個「Save the new database?」。照樣按 **Save**，取段名。
-- 關視窗時問「unsaved changed settings」之類的設定存檔：跟地圖無關，按哪個都可以。
+- 關視窗時問「unsaved changed settings」之類的設定存檔：跟地圖無關，按 **Save**。按 Cancel 視窗不會關。
+- 原則：任何對話框都不要按 Discard、Don't Save、Ignore。
 
 ## 8. RTAB-Map 開不了相機時（備援）
 

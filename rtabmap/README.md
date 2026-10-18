@@ -19,12 +19,12 @@
    - **絕不按 Discard**：它會把這一段直接刪掉。Mac 上這顆鈕可能寫成「Don't Save」，也不能按。
    - 以上依 RTAB-Map 0.23.8 程式內的對話框文字整理，週一測試清單第 7 項實測確認。
    - 其他會跳出來的對話框（暫存資料庫已存在時 Yes／Ignore 怎麼選、關視窗的設定存檔）見 `docs/現場SOP.md` 第 7 節。
-   - **（週一確認：對話框 4）** 啟動時可能跳出「Some parameters have been set on command line, do you want to set all other RTAB-Map's parameters to default?」（`start.sh` 一定帶命令列參數）。現在的做法是按 **No**；會不會出現、按哪個才對，週一第 7 項確認。
+   - **（週一確認）** 啟動時可能跳出「Some parameters have been set on command line, do you want to set all other RTAB-Map's parameters to default?」（`start.sh` 一定帶命令列參數）。現在的做法是按 **No**；會不會出現、按哪個才對，週一第 7 項確認。
 4. 關掉 RTAB-Map 視窗，腳本就結束，並把 root 寫出的檔案還給你。視窗停在「按 Enter 關閉…」，出錯的訊息會留在畫面上。
 
-RTAB-Map 異常結束時，畫面會寫出結束代碼，暫存地圖留在 `data/db/rtabmap.tmp.db`，用 `scan/.venv/bin/scan rtab recovery data/db/rtabmap.tmp.db` 救回：原檔會改名成 `*.backup.db` 留著，救回的檔案用原來的檔名。救回後馬上改成這一段的名字：`mv data/db/rtabmap.tmp.db data/db/<段名>.db`。不改的話，下次 New database 會跳出「暫存資料庫已存在」。只對異常結束留下的暫存檔用；對正常的 db 跑會得到小很多的檔案（實測 57 MB 變 0.1 MB，原檔仍在 `*.backup.db`）。
+RTAB-Map 異常結束時，畫面會寫出結束代碼，暫存地圖留在 `data/db/rtabmap.tmp.db`，用 `scan/.venv/bin/scan rtab recovery data/db/rtabmap.tmp.db` 救回：原檔會改名成 `*.backup.db` 留著，救回的檔案用原來的檔名。救回後馬上改成這一段的名字：`mv -n data/db/rtabmap.tmp.db data/db/<段名>.db`（`-n`：同名檔已存在就不蓋掉）。不改的話，下次 New database 會跳出「暫存資料庫已存在」。只對異常結束留下的暫存檔用。救回後的大小不是判斷依據：實測有 57 MB 變 0.1 MB，也有 514 MB 幾乎不變；原檔都留在 `*.backup.db`。
 
-不想用命令列也可以：重開 RTAB-Map，File → New database 跳出「暫存資料庫已存在」時按 **Yes**，照 `docs/現場SOP.md` 第 7 節存成上一段的名字。**絕不按 Ignore**，它會把上一段刪掉。
+不想用命令列也可以：重開 RTAB-Map，File → New database 跳出「暫存資料庫已存在」時按 **Yes**，照 `docs/現場SOP.md` 第 7 節存成上一段的名字。GUI 救回不會留 `*.backup.db`；想留原檔就用上面的命令列。**絕不按 Ignore**，它會把上一段刪掉。
 
 設定與暫存都在專案裡（`HOME` 指到 `data/rtabmap_home`），不會動到你原本的 RTAB-Map 設定。
 
@@ -65,8 +65,8 @@ caffeinate -i scan/.venv/bin/scan build data/export/2F --name 2F
 雙擊 `record.command` 錄 → `scan convert --every 2` → `scan rtab record-images` → `scan rtab reprocess --odom` → 同上（`view`、`export`、`build`）：
 
 ```bash
-scan/.venv/bin/scan convert data/raw/<資料夾> --every 2             # → data/rtabmap_in/<資料夾>/（30 fps 抽成 15 fps）
-scan/.venv/bin/scan rtab record-images data/rtabmap_in/<資料夾>      # → data/db/<資料夾>_raw.db
+caffeinate -i scan/.venv/bin/scan convert data/raw/<資料夾> --every 2   # → data/rtabmap_in/<資料夾>/（30 fps 抽成 15 fps）
+caffeinate -i scan/.venv/bin/scan rtab record-images data/rtabmap_in/<資料夾>   # → data/db/<資料夾>_raw.db
 caffeinate -i scan/.venv/bin/scan rtab reprocess data/db/<資料夾>_raw.db --out data/db/<資料夾>.db --odom
 ```
 
