@@ -1,0 +1,29 @@
+# RTAB-Map 參數的單一來源（名稱與預設值出自 RTAB-Map 0.23.8 的 Parameters.h、PreferencesDialog.cpp）。
+# [core]：核心參數。現場 GUI 與離線工具都以「--名稱 值」的命令列參數帶入。
+# [live_camera]：現場 GUI 的相機設定，寫進 data/rtabmap_home/.rtabmap/rtabmap.ini 的 [Camera] 段。
+
+[core]
+# 關鍵幀（預設 1 Hz）之間的每一幀也建成節點並保留影像：回家才能重算 odometry。
+"Rtabmap/CreateIntermediateNodes" = "true"
+"Mem/IntermediateNodeDataKept" = "true"
+# 處理落後時最多緩衝 30 幀（約 1 秒）。預設 1 會丟掉中間幀；0 不設上限，降頻時會吃光記憶體。
+"Rtabmap/ImageBufferSize" = "30"
+
+[live_camera]
+"type" = "0"
+"rgbd\\driver" = "12"
+"device" = ""
+"imgRate" = "0"
+"localTransform" = "0 0 0 0 0 0"
+# 336L 只有 color ≤ 640×480 時能用硬體 D2C（不吃 CPU）；depth 用 SDK 預設解析度。週一依 doctor 報告調整。
+"OrbbecSDK\\color_width" = "640"
+"OrbbecSDK\\color_height" = "480"
+"OrbbecSDK\\depth_width" = "848"
+"OrbbecSDK\\depth_height" = "480"
+"OrbbecSDK\\rectify_color" = "false"
+"OrbbecSDK\\enable_imu" = "true"
+"OrbbecSDK\\depth_mm" = "true"
+# 必須 ≥ 1，odometry 才會用 IMU（1 = Madgwick、2 = Complementary）。
+"IMU\\strategy" = "2"
+"IMU\\base_frame_conversion" = "true"
+"IMU\\publish_inter_imu" = "false"
