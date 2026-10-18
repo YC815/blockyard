@@ -36,9 +36,11 @@ RTAB-Map 異常結束時，畫面會寫出結束代碼，暫存地圖留在 `dat
 ```bash
 scan/.venv/bin/scan rtab reprocess data/db/2F-東側.db data/db/2F-西側.db --out data/db/2F.db   # 多段合併
 scan/.venv/bin/scan rtab view data/db/2F.db       # 看 loop 有沒有接錯，錯的刪掉
-scan/.venv/bin/scan rtab export data/db/2F.db     # → data/export/2F/
+scan/.venv/bin/scan rtab export data/db/2F.db --max-polygons 300000 --texture-count 1   # → data/export/2F/
 scan/.venv/bin/scan build data/export/2F --name 2F
 ```
+
+`export` 一律加 `--max-polygons 300000 --texture-count 1`：`scan rtab export` 的預設是 100 萬面、4 張貼圖，沒量過，可能慢好幾倍。第 7 節所有耗時與記憶體都是用這組旗標量的。
 
 `export` 輸出 `<名稱>_mesh.obj`、`.mtl`、貼圖 `.jpg`，以及 `<名稱>_poses.txt`。座標 x 前、y 左、z 上，單位公尺。`poses.txt` 第一行是 `#timestamp x y z qx qy qz qw id`，之後每行 9 個數，中間幀也有位姿。
 
@@ -51,21 +53,23 @@ scan/.venv/bin/scan build data/export/2F --name 2F
 
 ## 5. 備援路線（RTAB-Map 開不了 336L）
 
-雙擊 `record.command` 錄 → `scan convert` → `scan rtab record-images` → `scan rtab reprocess --odom` → 同上（`view`、`export`、`build`）：
+雙擊 `record.command` 錄 → `scan convert --every 2` → `scan rtab record-images` → `scan rtab reprocess --odom` → 同上（`view`、`export`、`build`）：
 
 ```bash
-scan/.venv/bin/scan convert data/raw/<資料夾>                        # → data/rtabmap_in/<資料夾>/
+scan/.venv/bin/scan convert data/raw/<資料夾> --every 2             # → data/rtabmap_in/<資料夾>/（30 fps 抽成 15 fps）
 scan/.venv/bin/scan rtab record-images data/rtabmap_in/<資料夾>      # → data/db/<資料夾>_raw.db
 scan/.venv/bin/scan rtab reprocess data/db/<資料夾>_raw.db --out data/db/<資料夾>.db --odom
 ```
 
 `<資料夾>` 是 `data/raw/` 底下那一段的資料夾名稱，例如 `20261018-115950_2F-東側-01`。
 
+`scan convert` 一律加 `--every 2`：`scan record` 錄的是 30 fps，`scan convert` 預設每幀都轉，`reprocess --odom` 每幀一個節點，而 export 每幀約 0.6 秒。不抽幀的話，備援錄 3 分鐘約 5400 幀（export 約 54 分鐘），5 分鐘約 9000 幀，記憶體超過任何實測。加了 `--every 2` 降到 15 fps，幀數和主路線同量級（3 分鐘約 2700 幀），段長也照主路線 3–5 分鐘。**`--every 2` 還沒用端到端驗證過**（e2e 轉的是 TUM 全部 2488 幀，沒加 `--every`）；週一清單第 17 項要錄 1–2 分鐘實測，記下幀數與 export 秒數。
+
 `record-images` 開跑前會先檢查：資料夾裡要有 `calibration.yaml`、`rgb_sync/` 和 `depth_sync/` 不能是空的、兩邊張數要一樣、路徑（連同整個 repo 放的位置）不能有逗號 `,` 或分號 `;`。不通過就用一行中文說明並結束，不會去開 RTAB-Map：它的 RGB-D Images 來源一旦初始化失敗，無視窗的 dataRecorder 會卡在看不見的對話框，永遠不結束也沒有訊息。空格、中文、`=` 都沒問題；`scan record` 取的段名也會自動把這些字元換成 `-`。
 
 這條路 RTAB-Map 用不到 IMU，`scan build` 會用地板把地圖校正水平。
 
-備援錄了好幾段時，每一段都要各自跑完上面三步變成 `.db`，再用 `scan rtab reprocess 段A.db 段B.db --out 合併.db`（不加 `--odom`）合併。
+備援錄了好幾段時，每一段都要各自跑完上面三步變成 `.db`，再用 `scan rtab reprocess data/db/段A.db data/db/段B.db --out data/db/合併.db`（不加 `--odom`）合併。
 
 `reprocess --odom` 會自動加 `-default`：dataRecorder 的 db 裡存的是「錄影專用」參數（例如 `Kp/MaxFeatures=-1`、不產生 ID），沿用它們重算會得到空地圖（`Received image ID is null`、`graph=0`）；加了 `-default` 後 300 幀得到 11 個關鍵幀加上中間幀，0 錯誤。現場 GUI 錄的 db 只是合併、不重算，所以不加。
 
@@ -88,16 +92,16 @@ RTAB-Map 0.23.8、Apple Silicon、TUM 640×480、300 幀：
 
 `rtabmap-dataRecorder` 讀不到 ini 的 `[Core]` 段會印 WARN，無害。
 
-整段 TUM（2488 幀，`bash scripts/e2e-tum.sh`）：
+整段 TUM（2488 幀，`bash scripts/e2e-tum.sh`）。記憶體高峰的 MB 是 `/usr/bin/time -l` 印的 byte 數除以 1048576（MiB）；export 是加 `--max-polygons 300000 --texture-count 1` 量的（`--texture-size` 8192、`--max-range` 4 都是預設）：
 
 | 步驟 | 時間 | 記憶體高峰 |
 | --- | --- | --- |
 | `record-images`（dataRecorder） | 114 秒 | 254 MB |
 | `reprocess --odom` | 96 秒 | 588 MB |
-| `export`（`--texture_size 8192 --texture_count 1 --max_polygons 300000`） | 1556 秒 | 6479 MB |
+| `export`（`--max-polygons 300000 --texture-count 1`） | 1556 秒 | 6479 MB |
 | 兩段合併 `reprocess a.db b.db`（共 2986 個節點） | 21 秒 | 373 MB |
 | 合併後 `export`（同上參數） | 1753 秒 | 5589 MB |
 
-`export` 的時間大致跟幀數成正比，每幀約 0.6 秒：它對每一幀（含中間幀）都算一次貼圖（log 的 `Processed camera N/總數`）。記憶體高峰 2488 幀是 6.5 GB、2986 幀是 5.6 GB，不是幀數越多越高，原因沒查。現場 15 fps 錄 10 分鐘約 9000 幀，沒有量過會用多少，16 GB 的 Mac 可能不夠。週一要實測（見 `docs/週一測試清單.md` 第 14 項）。
+`export` 的時間大致跟幀數成正比，每幀約 0.6 秒：它對每一幀（含中間幀）都算一次貼圖（log 的 `Processed camera N/總數`）。記憶體高峰 2488 幀是 6479 MB（約 6.3 GB）、2986 幀是 5589 MB（約 5.5 GB），不是幀數越多越高，原因沒查。現場主路線 15 fps 錄 10 分鐘約 9000 幀，備援 30 fps 不抽幀的話 5 分鐘就是 9000 幀，沒有量過會用多少，16 GB 的 Mac 可能不夠。週一要實測（見 `docs/週一測試清單.md` 第 14、17 項）。
 
-`rtabmap-export` 有 `--density_radius`、`--density_angle`（每隔這個距離和角度只留一個位姿來組成點雲），`scan rtab export` 還沒有這兩個參數。直接對同一個 2488 幀的 db 試過 `--density_radius 0.1 --density_angle 15`（只留 206 個位姿組點雲）：626 秒（快 2.5 倍），記憶體高峰 6064 MB（幾乎沒變）。貼圖那一步仍然對 2488 幀各算一次（`Processed camera N/2488`），記憶體為什麼沒降沒查。所以它能省時間，省不了記憶體。
+`rtabmap-export` 有 `--density_radius`、`--density_angle`（每隔這個距離和角度只留一個位姿來組成點雲），我們包的 `scan rtab` 還沒有這兩個參數。直接呼叫 `rtabmap-export`（其餘旗標同上）對同一個 2488 幀的 db 試過 `--density_radius 0.1 --density_angle 15`（只留 206 個位姿組點雲）：626 秒（快 2.5 倍），記憶體高峰 5783 MB（比 6479 MB 少約 11%）。貼圖那一步仍然對 2488 幀各算一次（`Processed camera N/2488`），記憶體為什麼沒降沒查。所以它能省不少時間，記憶體只省一成。

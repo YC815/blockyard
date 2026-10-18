@@ -3,7 +3,8 @@
 #   第 1 節 單段：假錄影 → 轉檔 → RTAB-Map 重算 odometry → 匯出 → 軌跡誤差（ATE）→ build → viewer build
 #   第 2 節 兩段合併：把同一份轉檔結果切成前 60% 與後 60%（中間重疊 20%），各自處理後合併，
 #          驗證跨段連線（0 條 = 沒接起來）、合併後的 ATE 與軌跡起點
-# 要跑一個小時左右（M3 Air 實測 65 分鐘，其中兩次 export 就占 55 分鐘），輸出很長：bash scripts/e2e-tum.sh > e2e.log 2>&1
+# 要跑一個小時左右（M3 Air 實測 65 分鐘，其中兩次 export 就占 55 分鐘），輸出很長：bash scripts/e2e-tum.sh > data/e2e.log 2>&1
+# 轉檔沒加 --every：TUM 本來就是 30 fps，全部幀都轉。實景備援路線錄的是 30 fps，要加 --every 2（見 rtabmap/README.md 第 5 節）
 set -euo pipefail
 export PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 # 下面的資料夾都寫死在 $ROOT/data；scan 也要用同一個
