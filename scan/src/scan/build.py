@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,9 +15,11 @@ import trimesh
 
 from scan.meshio import Part, find_mesh, find_poses, load_parts, load_poses
 from scan.meshops import (
+    MAX_TILT_DEG,
     ROS_TO_GLTF,
     UP,
-    estimate_up,
+    find_up,
+    flat_fraction,
     keep_large_components,
     level_matrix,
     merge_positions,
@@ -47,6 +50,50 @@ def _visual(p_uv, material, colors):
     if colors is not None:
         return trimesh.visual.ColorVisuals(vertex_colors=colors)
     return None
+
+
+JPEG_QUALITY = 95  # RTAB-Map 用 OpenCV 預設寫貼圖，本來就是 95
+_TEXTURE_ATTRS = ("image", "baseColorTexture", "emissiveTexture", "normalTexture", "occlusionTexture", "metallicRoughnessTexture")
+
+
+def _textures(material) -> list:
+    """材質掛著的 PIL 貼圖：OBJ 的 SimpleMaterial.image、GLB 的 PBRMaterial.*Texture。"""
+    found = (getattr(material, attr, None) for attr in _TEXTURE_ATTRS)
+    return [img for img in found if img is not None]
+
+
+def _has_texture(material) -> bool:
+    """材質有沒有真的底色貼圖。.mtl 讀不到時 trimesh 會塞一張 2×2 的預設圖（empty_material），那不算。"""
+    base = (getattr(material, attr, None) for attr in ("image", "baseColorTexture"))
+    return any(img is not None and img.size != (2, 2) for img in base)
+
+
+def _require_textures(parts: list[Part], source: Path) -> None:
+    """有 UV 卻沒有貼圖 = .mtl 或貼圖檔讀不到。不擋的話會靜靜輸出一個灰色場景。"""
+    if any(p.uv is not None and not _has_texture(p.material) for p in parts):
+        raise ValueError(f"{source} 的貼圖讀不到：檢查 .mtl 與貼圖檔是否和 .obj 在同一個資料夾")
+
+
+def _set_jpeg_quality(scene: trimesh.Scene) -> None:
+    """trimesh 輸出 GLB 時會用 PIL 預設品質（75）把 JPEG 貼圖整張重壓一次。scene.glb 是母檔，有損壓縮只在 --pack 做一次，
+    所以先把 JPEG 的輸出品質定在 95；Image.save 會讀圖片自己的 encoderinfo。"""
+    for mesh in scene.geometry.values():
+        for img in _textures(getattr(mesh.visual, "material", None)):
+            if img.format == "JPEG":
+                img.encoderinfo = {"quality": JPEG_QUALITY}
+
+
+def _level_notes(vertices: np.ndarray, faces: np.ndarray, up: np.ndarray, level_deg: float) -> list[str]:
+    """校正可能不可靠的兩種情況。校正只看離「上」不超過 MAX_TILT_DEG 的面，歪得更多時要請人看一眼。"""
+    notes = []
+    if level_deg > MAX_TILT_DEG:
+        notes.append(
+            f"注意：傾斜 {level_deg:.1f}° 超過 {MAX_TILT_DEG:.0f}°，可能校正錯了，請在網頁確認地板是水平的（備援錄影每段開頭要讓相機水平對前方）"
+        )
+    flat = flat_fraction(vertices, faces, up)
+    if flat < 0.05:
+        notes.append(f"注意：找不到明顯的地板（近水平的面只占 {100 * flat:.0f}%），地板可能沒校正對，請在網頁確認地板是水平的")
+    return notes
 
 
 def _spawn(poses: np.ndarray, world: np.ndarray, bmin: np.ndarray, bmax: np.ndarray) -> dict:
@@ -92,18 +139,21 @@ def build(source, out_dir, name, poses_path=None, tile_m=10.0, min_area=0.25, co
     if not len(poses):
         progress("沒有可用的相機軌跡，出生點改放場景中央")
     parts = load_parts(mesh_path)
+    _require_textures(parts, mesh_path)
     progress(f"讀到 {len(parts)} 個材質、{sum(len(p.faces) for p in parts)} 個面")
 
     for p in parts:  # RTAB-Map（z 上）→ glTF（Y 上）
         p.vertices = transform_points(p.vertices, ROS_TO_GLTF)
     allv, allf = _concat(parts)
-    up = estimate_up(allv, allf)
+    up = find_up(allv, allf)
     level = level_matrix(up)
     level_deg = float(np.degrees(np.arccos(np.clip(up @ UP, -1, 1))))
     for p in parts:
         p.vertices = transform_points(p.vertices, level)
     world = level @ ROS_TO_GLTF
     progress(f"地板傾斜 {level_deg:.2f}°" + ("，已校正" if level_deg >= 0.5 else ""))
+    for note in _level_notes(allv, allf, up, level_deg):
+        progress(note)
 
     mv, mf = merge_positions(*_concat(parts))
     keep = keep_large_components(mv, mf, min_area)
@@ -130,6 +180,7 @@ def build(source, out_dir, name, poses_path=None, tile_m=10.0, min_area=0.25, co
             t["min"], t["max"] = np.minimum(t["min"], v.min(0)), np.maximum(t["max"], v.max(0))
             t["faces"] += len(f)
 
+    _set_jpeg_quality(scene)
     cv, cf = simplify(*merge_positions(*_concat(kept)), collision_faces)
     bmin, bmax = cv.min(0), cv.max(0)
 
@@ -156,14 +207,19 @@ def build(source, out_dir, name, poses_path=None, tile_m=10.0, min_area=0.25, co
 
 
 def pack_glb(path: Path) -> bool:
-    """用 viewer/ 裡的 gltf-transform 把 GLB 的貼圖轉 WebP、網格做 meshopt 壓縮。沒裝就回 False。"""
+    """用 viewer/ 裡的 gltf-transform 把 GLB 的貼圖轉 WebP、網格做 meshopt 壓縮。沒裝就回 False。
+    兩步都寫到同資料夾的暫存檔，全部成功才換掉原檔：中途失敗（含 Ctrl-C）時原本的 GLB 位元組不變，暫存檔也會清掉。"""
     tool = REPO / "viewer" / "node_modules" / ".bin" / "gltf-transform"
     if not tool.exists():
         return False
-    tmp = path.with_suffix(".tmp.glb")
-    subprocess.run([str(tool), "webp", str(path), str(tmp)], check=True)
-    subprocess.run([str(tool), "meshopt", str(tmp), str(path)], check=True)
-    tmp.unlink()
+    webp, packed = path.with_suffix(".webp.tmp.glb"), path.with_suffix(".packed.tmp.glb")
+    try:
+        subprocess.run([str(tool), "webp", str(path), str(webp)], check=True)
+        subprocess.run([str(tool), "meshopt", str(webp), str(packed)], check=True)
+        os.replace(packed, path)
+    finally:
+        webp.unlink(missing_ok=True)
+        packed.unlink(missing_ok=True)
     return True
 
 
@@ -208,13 +264,28 @@ def add_parser(sub) -> None:
     p.set_defaults(run=run)
 
 
+def _pack(glb: Path) -> int:
+    tail = "（沒壓縮的 scene.glb 還在，可以直接用）"
+    try:
+        packed = pack_glb(glb)
+    except subprocess.CalledProcessError as e:
+        print(f"壓縮失敗：gltf-transform 結束碼 {e.returncode}{tail}")
+        return 2
+    except OSError as e:  # 工具在，但跑不起來（沒有執行權限、格式錯誤…）
+        print(f"壓縮失敗：{e}{tail}")
+        return 2
+    if not packed:
+        print(f"壓縮失敗：找不到 gltf-transform，先 cd viewer && pnpm install{tail}")
+        return 2
+    print("已壓縮 scene.glb")
+    return 0
+
+
 def run(args) -> int:
     out = args.out or DATA / "build" / args.name
     try:
         build(args.source, out, args.name, args.poses, args.tile, args.min_area, args.collision_faces)
-        if args.pack:
-            print("已壓縮 scene.glb" if pack_glb(out / "scene.glb") else "找不到 gltf-transform：cd viewer && pnpm install")
     except (OSError, ValueError) as e:
         print(f"建置失敗：{e}")
         return 2
-    return 0
+    return _pack(out / "scene.glb") if args.pack else 0

@@ -1,5 +1,7 @@
+import io
 import json
 import struct
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -53,6 +55,16 @@ def glb_json(path):
     data = path.read_bytes()
     n = struct.unpack_from("<I", data, 12)[0]
     return json.loads(data[20 : 20 + n])
+
+
+def glb_image_bytes(path, index=0):
+    """GLB 裡第 index 張貼圖的原始位元組（JSON 區塊之後是 BIN 區塊：4 B 長度＋4 B 型別＋資料）。"""
+    data = path.read_bytes()
+    n = struct.unpack_from("<I", data, 12)[0]
+    gltf = json.loads(data[20 : 20 + n])
+    view = gltf["bufferViews"][gltf["images"][index]["bufferView"]]
+    start = 20 + n + 8 + view.get("byteOffset", 0)
+    return data[start : start + view["byteLength"]]
 
 
 def test_build_outputs(tmp_path):
@@ -262,11 +274,16 @@ def test_pack_glb_without_gltf_transform_returns_false(tmp_path, monkeypatch):
     assert glb.read_bytes() == b"glTF"
 
 
-def test_cli_pack_without_gltf_transform_prints_hint(tmp_path, monkeypatch, capsys):
+def test_cli_pack_without_gltf_transform_is_an_error(tmp_path, monkeypatch, capsys):
+    """給了 --pack 卻沒壓縮就不能回 0，腳本才不會以為壓縮成功。"""
     monkeypatch.setattr("scan.build.REPO", tmp_path / "no-repo")
-    args = ["build", str(make_export(tmp_path)), "--name", "room", "--out", str(tmp_path / "out"), "--pack"]
-    assert main(args) == 0
-    assert "找不到 gltf-transform：cd viewer && pnpm install" in capsys.readouterr().out
+    out = tmp_path / "out"
+    args = ["build", str(make_export(tmp_path)), "--name", "room", "--out", str(out), "--pack"]
+    assert main(args) == 2
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1] == "壓縮失敗：找不到 gltf-transform，先 cd viewer && pnpm install（沒壓縮的 scene.glb 還在，可以直接用）"
+    assert [x for x in lines if x.startswith("壓縮失敗：")] == lines[-1:]
+    assert (out / "scene.glb").exists()
 
 
 # ---- 出生點、軌跡格式、多材質、頂點色 -----------------------------------------------------------------------------------
@@ -362,20 +379,38 @@ def test_load_poses_formats(tmp_path):
     assert load_poses(path).shape == (0, 4, 4)
 
 
+def write_quads_obj(folder, materials):
+    """手寫 OBJ＋MTL。materials = [(材質名, 貼圖檔名, x0)]：每個材質一個 2×2 m 的水平方塊（x0..x0+2），UV = ((x−x0)/2, y/2)。
+    貼圖檔要自己放進 folder。"""
+    folder.mkdir(exist_ok=True)
+    (folder / "m.mtl").write_text("".join(f"newmtl {mat}\nKd 1 1 1\nmap_Kd {tex}\n" for mat, tex, _ in materials))
+    lines = ["mtllib m.mtl", "vt 0 0", "vt 1 0", "vt 1 1", "vt 0 1"]
+    for k, (mat, _, x0) in enumerate(materials):
+        lines += [f"v {x0} 0 0", f"v {x0 + 2} 0 0", f"v {x0 + 2} 2 0", f"v {x0} 2 0", f"usemtl {mat}"]
+        i = 4 * k
+        lines += [f"f {i + 1}/1 {i + 2}/2 {i + 3}/3", f"f {i + 1}/1 {i + 3}/3 {i + 4}/4"]
+    (folder / "m.obj").write_text("\n".join(lines) + "\n")
+    return folder
+
+
 def write_two_material_export(tmp_path):
     """兩張貼圖（RTAB-Map 大場景一定是多張）：材質 a 的方塊在 x∈[0,2]，材質 b 的在 x∈[12,14]。"""
     folder = tmp_path / "multi"
     folder.mkdir()
     Image.new("RGB", (8, 8), (255, 0, 0)).save(folder / "a.png")
     Image.new("RGB", (8, 8), (0, 0, 255)).save(folder / "b.png")
-    (folder / "m.mtl").write_text("newmtl a\nKd 1 1 1\nmap_Kd a.png\nnewmtl b\nKd 1 1 1\nmap_Kd b.png\n")
-    lines = ["mtllib m.mtl", "vt 0 0", "vt 1 0", "vt 1 1", "vt 0 1"]
-    for k, (mat, x0) in enumerate([("a", 0), ("b", 12)]):
-        lines += [f"v {x0} 0 0", f"v {x0 + 2} 0 0", f"v {x0 + 2} 2 0", f"v {x0} 2 0", f"usemtl {mat}"]
-        i = 4 * k
-        lines += [f"f {i + 1}/1 {i + 2}/2 {i + 3}/3", f"f {i + 1}/1 {i + 3}/3 {i + 4}/4"]
-    (folder / "m.obj").write_text("\n".join(lines) + "\n")
-    return folder
+    return write_quads_obj(folder, [("a", "a.png", 0), ("b", "b.png", 12)])
+
+
+def noise_image(seed=0):
+    return Image.fromarray(np.random.default_rng(seed).integers(0, 256, (64, 64, 3), dtype=np.uint8))
+
+
+def write_jpeg_export(tmp_path, source_quality):
+    folder = tmp_path / "jpeg"
+    folder.mkdir()
+    noise_image().save(folder / "tex.jpg", quality=source_quality)
+    return write_quads_obj(folder, [("a", "tex.jpg", 0)])
 
 
 def test_build_keeps_each_material_in_its_own_node(tmp_path):
@@ -407,3 +442,206 @@ def test_build_keeps_vertex_colors_from_ply(tmp_path):
     gltf = glb_json(out / "scene.glb")
     assert "images" not in gltf
     assert all("COLOR_0" in p["attributes"] for m in gltf["meshes"] for p in m["primitives"])
+
+
+# ---- Fix round 1：I1 貼圖讀不到、A JPEG 品質、B 地板方向與警告、E --pack ----------------------------------------------------
+
+
+@pytest.mark.parametrize("missing", ["material_0.png", "material.mtl"], ids=["貼圖檔被刪", "mtl 被刪"])
+def test_cli_unreadable_texture_is_one_clear_line(tmp_path, capsys, missing):
+    """有 UV 卻沒有貼圖，不能靜靜輸出一個灰色場景。.mtl 被刪時 trimesh 會塞一張 2×2 的預設圖，也要擋。"""
+    folder, out = make_export(tmp_path), tmp_path / "out"
+    (folder / missing).unlink()
+    assert main(["build", str(folder), "--name", "room", "--out", str(out)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [f"建置失敗：{folder / 'mesh.obj'} 的貼圖讀不到：檢查 .mtl 與貼圖檔是否和 .obj 在同一個資料夾"]
+    assert "Traceback" not in captured.out + captured.err
+    assert not out.exists()
+    assert not list(tmp_path.glob("*.partial"))
+
+
+def test_one_unreadable_texture_among_several_is_still_an_error(tmp_path):
+    folder = write_two_material_export(tmp_path)
+    (folder / "b.png").unlink()
+    with pytest.raises(ValueError, match="貼圖讀不到"):
+        build(folder, tmp_path / "out", "multi", progress=quiet)
+    assert not (tmp_path / "out").exists()
+
+
+def test_glb_source_with_a_texture_is_accepted(tmp_path):
+    """GLB 來源的材質是 PBR，貼圖在 baseColorTexture 而不是 OBJ 的 image，一樣要認得。"""
+    first, again = tmp_path / "first", tmp_path / "again"
+    build(make_export(tmp_path), first, "room", collision_faces=100, progress=quiet)
+    build(first / "scene.glb", again, "again", progress=quiet)
+    assert len(glb_json(again / "scene.glb")["images"]) == 1
+
+
+def test_glb_source_with_uv_but_no_texture_is_refused(tmp_path):
+    v, f, uv = _grid(2, 2, 2.0, 2.0)
+    visual = trimesh.visual.TextureVisuals(uv=uv, material=trimesh.visual.material.PBRMaterial())
+    folder = tmp_path / "glb"
+    folder.mkdir()
+    trimesh.Trimesh(v, f, visual=visual, process=False).export(folder / "mesh.glb")
+    with pytest.raises(ValueError, match="貼圖讀不到"):
+        build(folder, tmp_path / "out", "x", progress=quiet)
+
+
+def jpeg_quantization(image, quality):
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG", quality=quality)
+    return Image.open(io.BytesIO(buf.getvalue())).quantization
+
+
+def test_jpeg_texture_is_stored_at_quality_95_not_the_pil_default(tmp_path):
+    """trimesh 輸出 GLB 時會用 PIL 預設品質（75）把 JPEG 貼圖整張重壓；scene.glb 是母檔，有損壓縮留到 --pack 一次做完。"""
+    out = tmp_path / "out"
+    build(write_jpeg_export(tmp_path, source_quality=90), out, "jpg", progress=quiet)  # 原圖刻意不是 95，才分得出「固定 95」
+    assert [i["mimeType"] for i in glb_json(out / "scene.glb")["images"]] == ["image/jpeg"]
+    exported = Image.open(io.BytesIO(glb_image_bytes(out / "scene.glb")))
+    assert exported.quantization == jpeg_quantization(noise_image(), 95)
+    assert exported.quantization != jpeg_quantization(noise_image(), 75)
+
+
+def test_png_texture_stays_png(tmp_path):
+    out = tmp_path / "out"
+    build(make_export(tmp_path), out, "room", collision_faces=100, progress=quiet)
+    assert [i["mimeType"] for i in glb_json(out / "scene.glb")["images"]] == ["image/png"]
+
+
+def write_planes_export(tmp_path, tilts_deg, wall=None):
+    """RTAB-Map 座標：每塊 2×2 m（4 m²）的平面繞同一條 x 軸傾斜到指定角度，彼此隔 10 m；wall=(長, 高) 再加一面垂直的牆。"""
+    vs, fs, uvs, off = [], [], [], 0
+    for k, deg in enumerate(tilts_deg):
+        v, f, uv = _grid(2, 2, 2.0, 2.0)
+        a = np.radians(deg)
+        rx = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])
+        vs.append(v @ rx.T + [10.0 * k, 0, 0])
+        fs.append(f + off)
+        uvs.append(uv)
+        off += len(v)
+    if wall:
+        wv, wf, wuv = _grid(int(wall[0]), int(wall[1]), float(wall[0]), float(wall[1]))
+        vs.append(np.stack([wv[:, 0], np.full(len(wv), -20.0), wv[:, 1]], 1))
+        fs.append(wf + off)
+        uvs.append(wuv)
+    mesh = trimesh.Trimesh(
+        np.vstack(vs),
+        np.vstack(fs),
+        visual=trimesh.visual.TextureVisuals(uv=np.vstack(uvs), image=Image.new("RGB", (8, 8), (180, 120, 60))),
+        process=False,
+    )
+    folder = tmp_path / "planes"
+    folder.mkdir()
+    mesh.export(folder / "mesh.obj")
+    return folder
+
+
+def notes(msgs):
+    return [m for m in msgs if m.startswith("注意：")]
+
+
+TILT_NOTE = "注意：傾斜 {:.1f}° 超過 25°，可能校正錯了，請在網頁確認地板是水平的（備援錄影每段開頭要讓相機水平對前方）"
+
+
+def test_level_follows_the_planes_beyond_a_single_pass_and_warns_past_25_degrees(tmp_path):
+    """22° 與 34° 兩塊等面積平面：單次估計只看得到 22° 那塊；迭代收斂到 28°，超過 25° 要提醒。"""
+    msgs = []
+    info = build(write_planes_export(tmp_path, [22, 34]), tmp_path / "out", "p", progress=msgs.append)
+    assert info["stats"]["levelDeg"] == pytest.approx(28.0, abs=0.05)  # 最終總角度，不是第一輪的 22°
+    assert notes(msgs) == [TILT_NOTE.format(28.0)]  # 兩塊都是近水平面，所以沒有「找不到地板」
+
+
+def test_warns_when_no_floor_can_be_found(tmp_path):
+    """單一平面傾斜 35°（超出 25° 錐，根本選不到、不會校正）＋一面牆：不能印「地板傾斜 0.00°」就當沒事。"""
+    msgs = []
+    info = build(write_planes_export(tmp_path, [35], wall=(20, 5)), tmp_path / "out", "p", progress=msgs.append)
+    assert info["stats"]["levelDeg"] == 0.0
+    assert notes(msgs) == ["注意：找不到明顯的地板（近水平的面只占 0%），地板可能沒校正對，請在網頁確認地板是水平的"]
+
+
+def test_both_notes_when_tilted_past_the_limit_and_the_floor_is_a_sliver(tmp_path):
+    msgs = []
+    build(write_planes_export(tmp_path, [22, 34], wall=(40, 5)), tmp_path / "out", "p", progress=msgs.append)  # 8 m² 平面 vs 200 m² 牆 = 4%
+    assert notes(msgs) == [
+        TILT_NOTE.format(28.0),
+        "注意：找不到明顯的地板（近水平的面只占 4%），地板可能沒校正對，請在網頁確認地板是水平的",
+    ]
+
+
+@pytest.mark.parametrize("tilt_deg", [0.0, 3.0])
+def test_no_notes_for_a_normal_scene(tmp_path, tilt_deg):
+    msgs = []
+    build(make_export(tmp_path, tilt_deg=tilt_deg), tmp_path / "out", "room", progress=msgs.append)
+    assert notes(msgs) == []
+
+
+def fake_gltf_transform(tmp_path, seen, fail_at="-"):
+    """viewer/node_modules/.bin/gltf-transform 的替身（$1 子指令、$2 輸入、$3 輸出）：webp 那步把輸入留一份在 seen；
+    兩步都是複製輸入（meshopt 尾巴加 PACKED）；fail_at 指定的那步寫一半輸出，就以結束碼 3 離開。"""
+    tool = tmp_path / "viewer" / "node_modules" / ".bin" / "gltf-transform"
+    tool.parent.mkdir(parents=True)
+    tool.write_text(
+        "#!/bin/sh\n"
+        f"[ \"$1\" = webp ] && cp \"$2\" '{seen}'\n"
+        f"if [ \"$1\" = '{fail_at}' ]; then printf partial > \"$3\"; echo boom >&2; exit 3; fi\n"
+        'cp "$2" "$3"\n'
+        '[ "$1" = meshopt ] && printf PACKED >> "$3"\n'
+        "exit 0\n"
+    )
+    tool.chmod(0o755)
+    return tool
+
+
+def build_and_pack(tmp_path, monkeypatch):
+    monkeypatch.setattr("scan.build.REPO", tmp_path)
+    out = tmp_path / "out"
+    args = ["build", str(make_export(tmp_path)), "--name", "room", "--out", str(out), "--collision-faces", "100", "--pack"]
+    return main(args), out
+
+
+@pytest.mark.parametrize("fail_at", ["webp", "meshopt"])
+def test_cli_pack_failure_is_one_clear_line_and_scene_glb_is_untouched(tmp_path, monkeypatch, capsys, fail_at):
+    seen = tmp_path / "seen.bin"
+    fake_gltf_transform(tmp_path, seen, fail_at)
+    rc, out = build_and_pack(tmp_path, monkeypatch)
+    captured = capsys.readouterr()
+    lines = captured.out.splitlines()
+    assert rc == 2
+    assert [x for x in lines if x.startswith("壓縮失敗：")] == ["壓縮失敗：gltf-transform 結束碼 3（沒壓縮的 scene.glb 還在，可以直接用）"]
+    assert lines[-1].startswith("壓縮失敗：")
+    assert "Traceback" not in captured.out + captured.err
+    assert (out / "scene.glb").read_bytes() == seen.read_bytes()  # 工具第一步收到的就是 build 剛輸出的 scene.glb，一個位元組都沒變
+    assert sorted(p.name for p in out.iterdir()) == ["collision.glb", "scene.glb", "scene.json"]  # 沒有暫存檔
+
+
+def test_cli_pack_replaces_scene_glb_only_after_every_step_succeeded(tmp_path, monkeypatch, capsys):
+    seen = tmp_path / "seen.bin"
+    fake_gltf_transform(tmp_path, seen)
+    rc, out = build_and_pack(tmp_path, monkeypatch)
+    assert rc == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "已壓縮 scene.glb"
+    assert (out / "scene.glb").read_bytes() == seen.read_bytes() + b"PACKED"
+    assert sorted(p.name for p in out.iterdir()) == ["collision.glb", "scene.glb", "scene.json"]
+
+
+def test_cli_pack_with_a_tool_that_cannot_run_is_one_clear_line(tmp_path, monkeypatch, capsys):
+    fake_gltf_transform(tmp_path, tmp_path / "seen.bin").chmod(0o644)  # 檔案在，但沒有執行權限
+    rc, out = build_and_pack(tmp_path, monkeypatch)
+    captured = capsys.readouterr()
+    assert rc == 2
+    assert captured.out.splitlines()[-1].startswith("壓縮失敗：")
+    assert captured.out.splitlines()[-1].endswith("（沒壓縮的 scene.glb 還在，可以直接用）")
+    assert "Traceback" not in captured.out + captured.err
+    assert (out / "scene.glb").exists()
+
+
+def test_pack_glb_lets_tool_failure_through_and_cleans_up(tmp_path, monkeypatch):
+    fake_gltf_transform(tmp_path, tmp_path / "seen.bin", fail_at="meshopt")
+    monkeypatch.setattr("scan.build.REPO", tmp_path)
+    glb = tmp_path / "scene.glb"
+    glb.write_bytes(b"glTF-original")
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        pack_glb(glb)
+    assert raised.value.returncode == 3
+    assert glb.read_bytes() == b"glTF-original"
+    assert [p.name for p in tmp_path.glob("scene*")] == ["scene.glb"]

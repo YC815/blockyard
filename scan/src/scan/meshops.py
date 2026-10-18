@@ -9,6 +9,7 @@ from scipy.spatial.transform import Rotation
 
 ROS_TO_GLTF = np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]], dtype=np.float64)  # (x,y,z)→(x,z,−y)
 UP = np.array([0.0, 1.0, 0.0])
+MAX_TILT_DEG = 25.0  # 估地板方向時，只看法向量離「上」不超過這個角度的面
 
 
 def transform_points(points: np.ndarray, matrix: np.ndarray) -> np.ndarray:
@@ -55,6 +56,34 @@ def level_matrix(up: np.ndarray, min_deg: float = 0.5) -> np.ndarray:
     if angle >= min_deg:
         m[:3, :3] = rotation_between(up, UP)
     return m
+
+
+def find_up(
+    vertices: np.ndarray, faces: np.ndarray, max_tilt_deg: float = MAX_TILT_DEG, tol_deg: float = 0.1, max_iter: int = 10
+) -> np.ndarray:
+    """迭代版 estimate_up，回傳原座標下的單位向量。
+    estimate_up 只看離 +Y 不超過 max_tilt_deg 的面，估出來會被錐的邊界拉回 +Y：初始傾斜越接近錐角，低估越多。
+    這裡每輪先把頂點轉到目前估的上方，再估一次剩下的偏差、換回原座標累積；這一輪的修正量 < tol_deg 就停。"""
+    up = UP.copy()
+    for _ in range(max_iter):
+        r = rotation_between(up, UP)
+        new = r.T @ estimate_up(vertices @ r.T, faces, max_tilt_deg)
+        new /= np.linalg.norm(new)
+        step = np.degrees(np.arccos(np.clip(up @ new, -1, 1)))
+        up = new
+        if step < tol_deg:
+            break
+    return up
+
+
+def flat_fraction(vertices: np.ndarray, faces: np.ndarray, up: np.ndarray, max_tilt_deg: float = MAX_TILT_DEG) -> float:
+    """法向量離 up（或 −up，天花板也算）不超過 max_tilt_deg 的面，占總面積的比例。"""
+    n, area = face_normals_areas(vertices, faces)
+    total = area.sum()
+    if total == 0:
+        return 0.0
+    near = np.abs(n @ (up / np.linalg.norm(up))) >= np.cos(np.radians(max_tilt_deg))
+    return float(area[near].sum() / total)
 
 
 def merge_positions(vertices: np.ndarray, faces: np.ndarray, decimals: int = 6) -> tuple[np.ndarray, np.ndarray]:
