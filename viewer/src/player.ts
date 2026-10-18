@@ -17,6 +17,8 @@ export interface PlayerOptions {
   coyoteTime: number;
   /** 著地前這麼久（秒）內按過跳，著地時就起跳 */
   jumpBuffer: number;
+  /** 腳下的接觸最多可以多斜（度）：推出方向離正上方不超過這個角度才算站在上面 */
+  maxSlopeDeg: number;
   substeps: number;
 }
 
@@ -34,6 +36,7 @@ export const DEFAULT_OPTIONS: PlayerOptions = {
   jumpSpeed: 6,
   coyoteTime: 0.1,
   jumpBuffer: 0.1,
+  maxSlopeDeg: 45,
   substeps: 5,
 };
 
@@ -49,6 +52,9 @@ export interface MoveInput {
 export const IDLE: MoveInput = { forward: 0, right: 0, up: 0, run: false, jump: false, yaw: 0 };
 
 const probe = new Ray();
+
+/** 腳剛離地這麼久（秒）內還算在走路：爬台階時腳會短暫離地，這段時間擦到台階邊緣還要被推上去。 */
+const ATTACH_TIME = 0.3;
 
 /**
  * p 正下方最近一個表面的高度（雙面都算：掃描網格常有翻面）。
@@ -81,6 +87,7 @@ export class Player {
   private readonly capPoint = new Vector3();
   private readonly move = new Vector3();
   private readonly delta = new Vector3();
+  private readonly push = new Vector3();
 
   constructor(
     private readonly bvh: MeshBVH | null,
@@ -194,27 +201,43 @@ export class Player {
       return;
     }
     const r = this.opts.radius;
-    const { segment: seg, box, triPoint, capPoint } = this;
+    const { segment: seg, box, triPoint, capPoint, push } = this;
+    const minGroundY = Math.cos((this.opts.maxSlopeDeg * Math.PI) / 180);
+    const walking = this.sinceGround <= ATTACH_TIME;
+    let underFoot = false;
     this.placeCapsule(this.height);
     this.bvh.shapecast({
       intersectsBounds: (b) => b.intersectsBox(box),
       intersectsTriangle: (tri) => {
         const dist = tri.closestPointToSegment(seg, triPoint, capPoint);
         if (dist < r) {
+          const depth = r - dist;
           const dir = capPoint.sub(triPoint).normalize();
-          seg.start.addScaledVector(dir, r - dist);
-          seg.end.addScaledVector(dir, r - dist);
+          // 腳下的接觸：推出方向（三角形最近點 → 膠囊最近點）夠朝上。不看面法向量：桌面的法向量朝上，但擦到的是它的邊緣。
+          if (dir.y >= minGroundY) underFoot = true;
+          push.copy(dir).multiplyScalar(depth);
+          if (dir.y > 0 && dir.y < minGroundY && !walking) {
+            // 在空中擦到陡的邊緣：只往水平方向推開，不能被推高，否則往前頂就會沿著桌緣滾上去。
+            // 走路時照舊（腳碰到台階邊緣會被推上去，這就是爬樓梯）。水平推 depth / |dir 水平分量|² 才剛好把穿入量 depth 解開。
+            push.set(dir.x, 0, dir.z).multiplyScalar(depth / (dir.x * dir.x + dir.z * dir.z));
+          }
+          seg.start.add(push);
+          seg.end.add(push);
         }
         return false;
       },
     });
-    // 膠囊被推多少，腳底就跟著動多少；主要往上推就算站在地上
+    // 膠囊被推多少，腳底就跟著動多少
     this.delta.set(seg.start.x, seg.start.y - r, seg.start.z).sub(this.position);
-    this.onGround = this.delta.y > Math.abs(dt * this.velocity.y * 0.25);
+    // 站穩：腳下有接觸，而且沒有在往上衝。往上衝時擦到桌緣不算，否則速度被歸零，就能沿著桌緣爬上去。
+    this.onGround = underFoot && this.velocity.y <= 0;
+    // 爬台階：腳離地的那一小段，台階邊緣把人往上推，速度也要歸零，重力才不會累積把人拉回去。
+    // 不在走路時，往上推的只有腳下的接觸（上面已經是 onGround），所以這裡不用另外判斷是不是在走路。
+    const climbing = this.velocity.y <= 0 && this.delta.y > Math.abs(dt * this.velocity.y * 0.25);
     const offset = Math.max(0, this.delta.length() - 1e-5);
     this.delta.normalize().multiplyScalar(offset);
     this.position.add(this.delta);
-    if (this.onGround) {
+    if (this.onGround || climbing) {
       this.velocity.set(0, 0, 0);
     } else if (offset > 0) {
       this.delta.normalize();

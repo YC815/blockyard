@@ -409,3 +409,200 @@ describe('jump timing (coyote time and jump buffer)', () => {
     expect(top).toBeCloseTo(0.9, 1);
   });
 });
+
+describe('standing only counts on contacts under the feet', () => {
+  const frame = 1 / 60;
+
+  it('has a 45° slope limit by default', () => {
+    expect(DEFAULT_OPTIONS.maxSlopeDeg).toBe(45);
+  });
+
+  // 1.1 m 高的箱子，x 從 1 到 2；跳高只有 0.9 m，擦到桌緣不能當成站穩（否則速度被歸零，可以沿著桌緣爬上去）
+  const tall = () => box(1, 1.1, 1, 1.5, 0.55, 0);
+
+  /** 往箱子走 2 秒，跳鍵由 pressed(第幾格) 決定；回傳腳底最高點與最後位置。 */
+  function walkIntoTallBox(pressed: (i: number) => boolean): { maxY: number; p: Player } {
+    const p = new Player(world(floor(), tall()));
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 0.5);
+    let maxY = 0;
+    for (let i = 0; i < 120; i++) {
+      p.step(frame, { ...right, jump: pressed(i) });
+      maxY = Math.max(maxY, p.position.y);
+    }
+    return { maxY, p };
+  }
+
+  it('cannot get onto a 1.1 m box by holding Space while walking into it', () => {
+    const { maxY, p } = walkIntoTallBox(() => true);
+    expect(maxY).toBeLessThan(1.1);
+    expect(p.position.x).toBeLessThan(1);
+  });
+
+  it('cannot get onto a 1.1 m box by tapping Space every 0.15 s either', () => {
+    const { maxY, p } = walkIntoTallBox((i) => i % 9 === 0);
+    expect(maxY).toBeLessThan(1.1);
+    expect(p.position.x).toBeLessThan(1);
+  });
+
+  it('still climbs a staircase of 17 cm risers just by walking', () => {
+    const stairs = [1, 2, 3, 4].map((n) => {
+      const x0 = 1 + 0.28 * (n - 1); // 踏面深 28 cm，每階往前延伸到 x = 10
+      return box(10 - x0, 0.17 * n, 4, (x0 + 10) / 2, 0.085 * n, 0);
+    });
+    const p = new Player(world(floor(), ...stairs));
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 3, right);
+    expect(p.position.x).toBeGreaterThan(2.2);
+    expect(p.position.y).toBeCloseTo(0.68, 1);
+    expect(p.onGround).toBe(true);
+  });
+
+  it('still climbs a staircase of 20 cm risers just by walking', () => {
+    const stairs = [1, 2, 3, 4, 5, 6].map((n) => {
+      const x0 = 1 + 0.25 * (n - 1);
+      return box(14 - x0, 0.2 * n, 4, (x0 + 14) / 2, 0.1 * n, 0);
+    });
+    const p = new Player(world(floor(), ...stairs));
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 5, right);
+    expect(p.position.y).toBeCloseTo(1.2, 1); // 6 階 × 20 cm
+  });
+
+  // 厚 20 cm 的長板子傾斜 deg 度，人從斜面上方 30 cm 掉下去，過 0.5 s 看有沒有站著
+  function onSlope(deg: number, opts: Partial<PlayerOptions> = {}): Player {
+    const g = new BoxGeometry(10, 0.2, 10);
+    g.rotateZ((deg * Math.PI) / 180);
+    const p = new Player(world(g), opts);
+    p.teleport(new Vector3(0, 0.1 / Math.cos((deg * Math.PI) / 180) + 0.3, 0));
+    for (let i = 0; i < 30; i++) p.step(frame, IDLE);
+    return p;
+  }
+
+  it('stands on a 30° slope', () => {
+    expect(onSlope(30).onGround).toBe(true);
+  });
+
+  it('does not count a 60° slope as ground', () => {
+    expect(onSlope(60).onGround).toBe(false);
+  });
+
+  it('maxSlopeDeg is adjustable: a 60° slope is ground when 70° is allowed', () => {
+    expect(onSlope(60, { maxSlopeDeg: 70 }).onGround).toBe(true);
+  });
+
+  it('does not stand on the rim of a box that it touches at a steep angle (the top face points up, but only its edge is touched)', () => {
+    const slab = box(2, 1, 4, 2, 0.5, 0); // 頂面 y = 1，x 從 1 到 3，邊緣在 x = 1
+    const p = new Player(world(floor(), slab));
+    p.teleport(new Vector3(0.72, 1.6, 0)); // 膠囊中心離邊緣水平 28 cm，直直掉下來會先碰到邊緣：推出方向離正上方約 69°
+    for (let i = 0; i < 60; i++) p.step(frame, IDLE);
+    expect(p.position.y).toBeCloseTo(0, 1); // 滑下去掉到地板，不是卡在邊緣上
+    expect(p.position.x).toBeLessThan(0.72 + 0.05);
+  });
+
+  // 單層的面（沒有側面和厚度），朝上，y = 1，x 從 1 到 3：掃描出來的桌面就是這樣，邊緣沒有別的面接著
+  const sheet = () => {
+    const g = new PlaneGeometry(2, 4);
+    g.rotateX(-Math.PI / 2);
+    g.translate(2, 1, 0);
+    return g;
+  };
+
+  it('touching only the rim of a single open sheet is not standing, although the sheet itself faces up', () => {
+    const rim = new Player(world(sheet()), { substeps: 1 });
+    rim.teleport(new Vector3(0.8, 0.8, 0)); // 下半球中心離邊緣水平 20 cm、高 10 cm：穿進去 7 cm，推出方向離正上方約 63°
+    rim.step(frame, IDLE);
+    expect(rim.onGround).toBe(false);
+
+    const face = new Player(world(sheet()), { substeps: 1 });
+    face.teleport(new Vector3(2, 0.98, 0)); // 壓在面中間
+    face.step(frame, IDLE);
+    expect(face.onGround).toBe(true);
+  });
+
+  it('is pushed clear of a steep rim in one go while airborne, sideways and not upwards', () => {
+    const p = new Player(world(sheet()), { substeps: 1 });
+    p.teleport(new Vector3(0.8, 0.8, 0));
+    p.step(frame, IDLE);
+    const gap = Math.hypot(p.position.x - 1, p.position.y + 0.3 - 1); // 下半球中心到邊緣 (1, 1, 0)
+    expect(gap).toBeGreaterThan(0.3 - 1e-4);
+    expect(p.position.y).toBeLessThanOrEqual(0.8);
+  });
+
+  it('pushes a capsule that sank into the floor back out exactly, in one substep', () => {
+    const p = new Player(world(floor()), { substeps: 1 });
+    p.teleport(new Vector3(0, -0.05, 0));
+    p.step(frame, IDLE);
+    expect(p.position.y).toBeCloseTo(0, 3);
+    expect(p.onGround).toBe(true);
+  });
+
+  it('does not hang on a steep slope while falling after walking off a ledge', () => {
+    const ramp = new BoxGeometry(10, 0.2, 10);
+    ramp.rotateZ(Math.PI / 3); // 60°，往 +x 是上坡
+    ramp.translate(0.8 + 0.1 * Math.sin(Math.PI / 3), 1 - 0.1 * Math.cos(Math.PI / 3), 0); // 上表面通過 (0.8, 1)
+    const p = new Player(world(floor(), box(10, 0.2, 10, -5, 2.9, 0), ramp)); // 陽台頂面 y = 3，邊緣在 x = 0，底下是空的
+    p.teleport(new Vector3(-2, 3.05, 0));
+    run(p, 0.5);
+    for (let i = 0; i < 200 && p.position.x < 0.5; i++) p.step(frame, right); // 走出平台邊緣
+    expect(p.position.x).toBeGreaterThanOrEqual(0.5);
+    for (let i = 0; i < 120; i++) p.step(frame, IDLE); // 放開方向鍵，直直掉下去，掉了半秒才碰到斜面
+    expect(p.onGround).toBe(true);
+    expect(p.position.y).toBeCloseTo(0, 1);
+  });
+
+  it('rising never counts as standing, not even while pressed against a walkable slope', () => {
+    const g = new BoxGeometry(10, 0.2, 10);
+    g.rotateZ(Math.PI / 6); // 30°，往 +x 是上坡
+    const p = new Player(world(g), { substeps: 1 });
+    p.teleport(new Vector3(0, 0.1 / Math.cos(Math.PI / 6) + 0.3, 0));
+    for (let i = 0; i < 30; i++) p.step(frame, IDLE); // 先站穩在斜面上
+    expect(p.onGround).toBe(true);
+    p.velocity.set(0, 1, 0); // 往上衝的同時往上坡頂過去
+    p.step(frame, right);
+    expect(p.onGround).toBe(false);
+  });
+
+  it('bumps its head on a low ceiling and drops back down', () => {
+    const ceiling = box(10, 0.2, 10, 0, 2.1, 0); // 底面 y = 2.0，站著的頭頂在 1.7，跳 0.9 m 一定撞到
+    const p = new Player(world(floor(), ceiling));
+    p.teleport(new Vector3(0, 0.05, 0));
+    run(p, 0.5);
+    let head = 0;
+    for (let i = 0; i < 90; i++) {
+      p.step(frame, { ...IDLE, jump: i === 0 });
+      expect(Number.isFinite(p.position.y)).toBe(true);
+      head = Math.max(head, p.position.y + p.height);
+    }
+    expect(head).toBeLessThan(2.0 + 0.02); // 頭沒有穿過天花板
+    expect(head).toBeGreaterThan(1.9); // 確實有撞到
+    expect(p.position.y).toBeCloseTo(0, 1); // 落回地板
+  });
+
+  // 輕點跳（tapFrames 格）同時往前走，從離箱子 gap 公尺處出發；站上箱頂就算成功
+  function tapOntoBox(h: number, gap: number, tapFrames: number): boolean {
+    const near = 5; // 箱子 x 從 5 到 6
+    const p = new Player(world(floor(), box(1, h, 1, near + 0.5, h / 2, 0)));
+    p.teleport(new Vector3(near - gap, 0.05, 0));
+    run(p, 0.6);
+    for (let i = 0; i < 150; i++) {
+      p.step(frame, { ...right, jump: i < tapFrames });
+      if (p.onGround && Math.abs(p.position.y - h) < 0.03 && p.position.x > near && p.position.x < near + 1) return true;
+    }
+    return false;
+  }
+  /** 起跳點離箱子 0.30–1.50 m（每 5 cm 一個）、輕點 1 或 2 格，共 50 種，有幾種站得上去 */
+  const reachable = (h: number) => {
+    let ok = 0;
+    for (let gap = 0.3; gap < 1.5001; gap += 0.05) for (const tap of [1, 2]) if (tapOntoBox(h, gap, tap)) ok++;
+    return ok;
+  };
+
+  it('a well-timed tap gets onto a 0.9 m box', () => {
+    expect(reachable(0.9)).toBeGreaterThan(0);
+  });
+
+  it('no timing of a tap gets onto a 1.0 m box (jump apex 0.9 m plus the 45° rim allowance of about 9 cm)', () => {
+    expect(reachable(1.0)).toBe(0);
+  });
+});
