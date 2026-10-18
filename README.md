@@ -34,13 +34,13 @@
 
 ## 回家：怎麼處理
 
-步驟都在 `rtabmap/README.md`（第 4 節主路線、第 5 節備援）。主路線的指令：
+步驟都在 `rtabmap/README.md`（第 4 節主路線、第 5 節備援）。跑得久的指令前面加 `caffeinate -i`：Mac 沒人碰會睡著，匯出會停在半路。主路線的指令：
 
 ```bash
-scan/.venv/bin/scan rtab reprocess data/db/段A.db data/db/段B.db --out data/db/合併.db   # 多段合併
+caffeinate -i scan/.venv/bin/scan rtab reprocess data/db/段A.db data/db/段B.db --out data/db/合併.db   # 多段合併
 scan/.venv/bin/scan rtab view data/db/合併.db             # 檢查 loop，接錯的刪掉
-scan/.venv/bin/scan rtab export data/db/合併.db --max-polygons 300000 --texture-count 1   # → data/export/合併/
-scan/.venv/bin/scan build data/export/合併 --name 場景名   # → data/build/場景名/
+caffeinate -i scan/.venv/bin/scan rtab export data/db/合併.db --max-polygons 300000 --texture-count 1   # → data/export/合併/
+caffeinate -i scan/.venv/bin/scan build data/export/合併 --name 場景名   # → data/build/場景名/
 ```
 
 `export` 一定要加 `--max-polygons 300000 --texture-count 1`：不加的預設是 100 萬面、4 張貼圖，沒量過，可能慢好幾倍。
@@ -50,7 +50,7 @@ scan/.venv/bin/scan build data/export/合併 --name 場景名   # → data/build
 ```bash
 scan/.venv/bin/scan convert data/raw/<資料夾> --every 2   # 備援錄 30 fps，抽成 15 fps，幀數才和主路線同量級
 scan/.venv/bin/scan rtab record-images data/rtabmap_in/<資料夾>
-scan/.venv/bin/scan rtab reprocess data/db/<資料夾>_raw.db --out data/db/<資料夾>.db --odom
+caffeinate -i scan/.venv/bin/scan rtab reprocess data/db/<資料夾>_raw.db --out data/db/<資料夾>.db --odom
 ```
 
 之後同上（`view`、`export`、`build`）。`--every 2` 還沒用端到端驗證過，週一測試清單第 17 項要驗。
@@ -121,7 +121,7 @@ scaner_school/
 ```bash
 cd scan && uv run pytest                  # Python 測試
 cd viewer && pnpm test && pnpm build     # 網頁測試與打包
-bash scripts/e2e-tum.sh > data/e2e.log 2>&1   # 端到端（TUM 資料集，不用相機），約 65 分鐘
+caffeinate -i bash scripts/e2e-tum.sh > data/e2e.log 2>&1   # 端到端（TUM 資料集，不用相機），約 65 分鐘
 ```
 
 `scripts/e2e-tum.sh` 會跑完整條管線兩遍：單段，以及把同一段切成兩個重疊的資料集再合併。ATE 超過 15 cm 或兩段沒有接起來，腳本就失敗。要先跑 `bash scripts/fetch-deps.sh` 下載 TUM 資料與 RTAB-Map。實測數字在 `docs/週一測試清單.md` 的「已驗證」。

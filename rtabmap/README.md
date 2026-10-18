@@ -14,10 +14,17 @@
 
 1. 出發前雙擊 `doctor.command` 自檢相機。
 2. 雙擊 `start.command` → 輸入電腦密碼（macOS 開 Orbbec 要 root）。相機同一時間只能被一個程式開，腳本會先檢查風阻遊戲（port 8000）、閃身步（port 8765）、`scan record`／`scan doctor`、OrbbecViewer、另一個 RTAB-Map，有就停下來告訴你。
-3. RTAB-Map 開啟後先「File → New database」（⌘N），在 `data/db/` 底下用段名取檔名（例如 `2F-東側.db`），再按左上「▶ Start」開始建圖 → 走完按「■ Stop」→「File → Close database」存檔。**（週一確認：這個順序、以及沒先 New database 就按 Start 時地圖會存在哪，要實際操作一次才確定。）**
+3. RTAB-Map 開啟後：「File → New database」（⌘N）→ 左上「▶ Start」開始建圖 → 走完按「■ Stop」→「File → Close database」→ 跳出「Save the new database?」按 **Save** → 存檔視窗把檔名改成段名（例如 `2F-東側.db`），存進 `data/db/`。
+   - New database 不會問檔名，直接在工作目錄（預期是 `data/db/`）建 `rtabmap.tmp.db`；名字要到存檔視窗才打。預設檔名是日期（`yyMMdd-hhmmss.db`），要改掉。
+   - **絕不按 Discard**：它會把這一段直接刪掉。Mac 上這顆鈕可能寫成「Don't Save」，也不能按。
+   - 以上依 RTAB-Map 0.23.8 程式內的對話框文字整理，週一測試清單第 7 項實測確認。
+   - 其他會跳出來的對話框（暫存資料庫已存在時 Yes／Ignore 怎麼選、關視窗的設定存檔）見 `docs/現場SOP.md` 第 7 節。
+   - **（週一確認：對話框 4）** 啟動時可能跳出「Some parameters have been set on command line, do you want to set all other RTAB-Map's parameters to default?」（`start.sh` 一定帶命令列參數）。現在的做法是按 **No**；會不會出現、按哪個才對，週一第 7 項確認。
 4. 關掉 RTAB-Map 視窗，腳本就結束，並把 root 寫出的檔案還給你。視窗停在「按 Enter 關閉…」，出錯的訊息會留在畫面上。
 
-RTAB-Map 異常結束時，畫面會寫出結束代碼，暫存地圖留在 `data/db/rtabmap.tmp.db`，用 `scan/.venv/bin/scan rtab recovery data/db/rtabmap.tmp.db` 救回：原檔會改名成 `*.backup.db` 留著，救回的檔案用原來的檔名。只對異常結束留下的暫存檔用；對正常的 db 跑會得到小很多的檔案（實測 57 MB 變 0.1 MB，原檔仍在 `*.backup.db`）。
+RTAB-Map 異常結束時，畫面會寫出結束代碼，暫存地圖留在 `data/db/rtabmap.tmp.db`，用 `scan/.venv/bin/scan rtab recovery data/db/rtabmap.tmp.db` 救回：原檔會改名成 `*.backup.db` 留著，救回的檔案用原來的檔名。救回後馬上改成這一段的名字：`mv data/db/rtabmap.tmp.db data/db/<段名>.db`。不改的話，下次 New database 會跳出「暫存資料庫已存在」。只對異常結束留下的暫存檔用；對正常的 db 跑會得到小很多的檔案（實測 57 MB 變 0.1 MB，原檔仍在 `*.backup.db`）。
+
+不想用命令列也可以：重開 RTAB-Map，File → New database 跳出「暫存資料庫已存在」時按 **Yes**，照 `docs/現場SOP.md` 第 7 節存成上一段的名字。**絕不按 Ignore**，它會把上一段刪掉。
 
 設定與暫存都在專案裡（`HOME` 指到 `data/rtabmap_home`），不會動到你原本的 RTAB-Map 設定。
 
@@ -33,14 +40,16 @@ RTAB-Map 異常結束時，畫面會寫出結束代碼，暫存地圖留在 `dat
 
 ## 4. 回家處理
 
+跑得久的指令前面加 `caffeinate -i`：Mac 沒人碰會睡著，匯出會停在半路。
+
 ```bash
-scan/.venv/bin/scan rtab reprocess data/db/2F-東側.db data/db/2F-西側.db --out data/db/2F.db   # 多段合併
+caffeinate -i scan/.venv/bin/scan rtab reprocess data/db/2F-東側.db data/db/2F-西側.db --out data/db/2F.db   # 多段合併
 scan/.venv/bin/scan rtab view data/db/2F.db       # 看 loop 有沒有接錯，錯的刪掉
-scan/.venv/bin/scan rtab export data/db/2F.db --max-polygons 300000 --texture-count 1   # → data/export/2F/
-scan/.venv/bin/scan build data/export/2F --name 2F
+caffeinate -i scan/.venv/bin/scan rtab export data/db/2F.db --max-polygons 300000 --texture-count 1   # → data/export/2F/
+caffeinate -i scan/.venv/bin/scan build data/export/2F --name 2F
 ```
 
-`export` 一律加 `--max-polygons 300000 --texture-count 1`：`scan rtab export` 的預設是 100 萬面、4 張貼圖，沒量過，可能慢好幾倍。第 7 節所有耗時與記憶體都是用這組旗標量的。
+`export` 一律加 `--max-polygons 300000 --texture-count 1`：`scan rtab export` 的預設是 100 萬面、4 張貼圖，沒量過，可能慢好幾倍。第 7 節整段 TUM 那張表的耗時與記憶體是用這組旗標量的（第一張 300 幀的表用的是別組旗標）。
 
 `export` 輸出 `<名稱>_mesh.obj`、`.mtl`、貼圖 `.jpg`，以及 `<名稱>_poses.txt`。座標 x 前、y 左、z 上，單位公尺。`poses.txt` 第一行是 `#timestamp x y z qx qy qz qw id`，之後每行 9 個數，中間幀也有位姿。
 
@@ -58,7 +67,7 @@ scan/.venv/bin/scan build data/export/2F --name 2F
 ```bash
 scan/.venv/bin/scan convert data/raw/<資料夾> --every 2             # → data/rtabmap_in/<資料夾>/（30 fps 抽成 15 fps）
 scan/.venv/bin/scan rtab record-images data/rtabmap_in/<資料夾>      # → data/db/<資料夾>_raw.db
-scan/.venv/bin/scan rtab reprocess data/db/<資料夾>_raw.db --out data/db/<資料夾>.db --odom
+caffeinate -i scan/.venv/bin/scan rtab reprocess data/db/<資料夾>_raw.db --out data/db/<資料夾>.db --odom
 ```
 
 `<資料夾>` 是 `data/raw/` 底下那一段的資料夾名稱，例如 `20261018-115950_2F-東側-01`。
@@ -69,7 +78,7 @@ scan/.venv/bin/scan rtab reprocess data/db/<資料夾>_raw.db --out data/db/<資
 
 這條路 RTAB-Map 用不到 IMU，`scan build` 會用地板把地圖校正水平。
 
-備援錄了好幾段時，每一段都要各自跑完上面三步變成 `.db`，再用 `scan rtab reprocess data/db/段A.db data/db/段B.db --out data/db/合併.db`（不加 `--odom`）合併。
+備援錄了好幾段時，每一段都要各自跑完上面三步變成 `.db`，再用 `caffeinate -i scan/.venv/bin/scan rtab reprocess data/db/段A.db data/db/段B.db --out data/db/合併.db`（不加 `--odom`）合併。
 
 `reprocess --odom` 會自動加 `-default`：dataRecorder 的 db 裡存的是「錄影專用」參數（例如 `Kp/MaxFeatures=-1`、不產生 ID），沿用它們重算會得到空地圖（`Received image ID is null`、`graph=0`）；加了 `-default` 後 300 幀得到 11 個關鍵幀加上中間幀，0 錯誤。現場 GUI 錄的 db 只是合併、不重算，所以不加。
 

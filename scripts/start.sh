@@ -59,8 +59,9 @@ cd "$DB_DIR"
 rc=0
 sudo /usr/bin/env HOME="$RHOME" "$APP" "${ARGS[@]}" || rc=$?
 if [[ $rc -ne 0 ]]; then
-  echo "RTAB-Map 異常結束（代碼 ${rc}）。這段的暫存地圖在 data/db/rtabmap.tmp.db，可用 rtabmap-recovery 救回" >&2
-  echo "指令：scan/.venv/bin/scan rtab recovery data/db/rtabmap.tmp.db" >&2
+  echo "RTAB-Map 異常結束（代碼 ${rc}）。這段的暫存地圖在 ${DB_DIR}/rtabmap.tmp.db，可用 rtabmap-recovery 救回，再改成這一段的名字（<段名> 自己換）：" >&2
+  echo "  ${SCAN} rtab recovery ${DB_DIR}/rtabmap.tmp.db" >&2
+  echo "  mv ${DB_DIR}/rtabmap.tmp.db ${DB_DIR}/<段名>.db" >&2
   exit "$rc"
 fi
 echo "RTAB-Map 已關閉。"
