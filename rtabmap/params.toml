@@ -3,17 +3,24 @@
 # [live_camera]：現場 GUI 的相機設定，寫進 data/rtabmap_home/.rtabmap/rtabmap.ini 的 [Camera] 段。
 
 [core]
-# 關鍵幀（預設 1 Hz）之間的每一幀也建成節點並保留影像：回家才能重算 odometry。
+# 關鍵幀（預設 1 Hz）之間，odometry 處理到的每一幀也建成節點並保留影像：回家才能重算 odometry。
+# odometry 自己的緩衝 Odom/ImageBufferSize 維持預設 1（處理得比相機慢就丟幀），所以靠 [live_camera] 的 imgRate 限 15 fps 讓它跟得上。
 "Rtabmap/CreateIntermediateNodes" = "true"
 "Mem/IntermediateNodeDataKept" = "true"
-# 處理落後時最多緩衝 30 幀（約 1 秒）。預設 1 會丟掉中間幀；0 不設上限，降頻時會吃光記憶體。
+# 只管 odometry「之後」（建圖後端）的緩衝：後端落後時最多排 30 幀（15 fps 約 2 秒）。預設 1 會丟掉中間幀；0 不設上限，降頻時會吃光記憶體。
 "Rtabmap/ImageBufferSize" = "30"
+# 336L 可信的深度是 0.25–6 m，遠處深度噪聲大：特徵只用 6 m 內的點（0 = 不限）。
+"Vis/MaxDepth" = "6"
+# loop 驗證門檻（Vis/MinInliers、RGBD/OptimizeMaxError）刻意維持 RTAB-Map 預設，不調嚴：
+# 預設值下 TUM 端到端 ATE 2.2 cm；調太嚴會漏掉真的 loop，漂移就救不回來，而接錯的 loop 回家用 scan rtab view 就能刪掉。
+# 週一試掃若真的接錯再調（見 rtabmap/README.md）。
 
 [live_camera]
 "type" = "0"
 "rgbd\\driver" = "12"
 "device" = ""
-"imgRate" = "0"
+# 限 15 fps（0 = 相機最高 fps）：odometry 跟得上，無風扇的筆電也比較不容易降頻（取代「顯示降解析」）。
+"imgRate" = "15"
 "localTransform" = "0 0 0 0 0 0"
 # 336L 只有 color ≤ 640×480 時能用硬體 D2C（不吃 CPU）；depth 用 SDK 預設解析度。週一依 doctor 報告調整。
 "OrbbecSDK\\color_width" = "640"

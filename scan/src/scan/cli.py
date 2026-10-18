@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import importlib
 
+from scan.rtab import ToolMissing
+
 MODULES = ("doctor", "camset", "record", "convert", "rtab", "build")
 
 
@@ -18,4 +20,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return int(args.run(args) or 0)
+    try:
+        return int(args.run(args) or 0)
+    except ToolMissing as e:  # 找不到 RTAB-Map 工具：一行中文告訴使用者怎麼辦，不要 traceback
+        raise SystemExit(str(e)) from None

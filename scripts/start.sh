@@ -5,6 +5,8 @@
 # 訊息裡變數後面緊接全形字（；：）一律寫成 ${名稱}：bash 3.2 在 UTF-8 環境會把全形字的位元組算進變數名稱，set -u 下直接 unbound variable 結束。
 set -euo pipefail
 export PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
+# 下面的資料夾都寫死在 $ROOT/data；scan 也要用同一個，live-ini 才會寫到 GUI 讀的地方
+unset SCAN_DATA_DIR
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP="/Applications/RTABMap.app/Contents/MacOS/RTABMap"
@@ -54,5 +56,11 @@ trap 'exit 129' HUP
 
 echo "啟動 RTAB-Map（root）。地圖存在 ${DB_DIR}；關掉 RTAB-Map 視窗就結束。"
 cd "$DB_DIR"
-sudo /usr/bin/env HOME="$RHOME" "$APP" "${ARGS[@]}" || true
+rc=0
+sudo /usr/bin/env HOME="$RHOME" "$APP" "${ARGS[@]}" || rc=$?
+if [[ $rc -ne 0 ]]; then
+  echo "RTAB-Map 異常結束（代碼 ${rc}）。這段的暫存地圖在 data/db/rtabmap.tmp.db，可用 rtabmap-recovery 救回" >&2
+  echo "指令：scan/.venv/bin/scan rtab recovery data/db/rtabmap.tmp.db" >&2
+  exit "$rc"
+fi
 echo "RTAB-Map 已關閉。"

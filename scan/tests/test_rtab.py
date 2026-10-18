@@ -1,5 +1,8 @@
 import configparser
 import re
+import shutil
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -39,7 +42,9 @@ def test_params_file_has_required_settings():
     p = rtab.load_params()
     assert p["core"]["Rtabmap/CreateIntermediateNodes"] == "true"
     assert p["core"]["Mem/IntermediateNodeDataKept"] == "true"
+    assert p["core"]["Vis/MaxDepth"] == "6"  # 336L 可信深度 0.25–6 m，遠處噪聲大的點不拿來當特徵
     cam = p["live_camera"]
+    assert cam["imgRate"] == "15"  # 限 15 fps：odometry 跟得上（慢於相機就丟幀）、無風扇筆電不易降頻
     assert cam["rgbd\\driver"] == "12"
     assert int(cam["IMU\\strategy"]) >= 1
     assert cam["OrbbecSDK\\enable_imu"] == "true"
@@ -130,6 +135,18 @@ def _capture(monkeypatch):
     return calls, envs
 
 
+def _dataset(root, name="seg", n=2):
+    """scan convert 輸出的最小版本：calibration.yaml 加上 n 組同名的 rgb_sync／depth_sync 檔。"""
+    d = root / name
+    (d / "rgb_sync").mkdir(parents=True)
+    (d / "depth_sync").mkdir()
+    (d / "calibration.yaml").write_text("")
+    for i in range(n):
+        (d / "rgb_sync" / f"{100 + i}.000000.jpg").write_text("")
+        (d / "depth_sync" / f"{100 + i}.000000.png").write_text("")
+    return d
+
+
 def test_reprocess_command(tmp_path, monkeypatch):
     calls, envs = _capture(monkeypatch)
     a, b = tmp_path / "a.db", tmp_path / "b.db"
@@ -195,8 +212,7 @@ def test_export_defaults_to_data_export_folder(tmp_path, monkeypatch):
 def test_record_images_writes_ini(tmp_path, monkeypatch):
     calls, envs = _capture(monkeypatch)
     monkeypatch.setattr(rtab, "DATA", tmp_path / "data")
-    ds = tmp_path / "seg"
-    (ds / "rgb_sync").mkdir(parents=True)
+    ds = _dataset(tmp_path)
     out = tmp_path / "raw.db"
     assert main(["rtab", "record-images", str(ds), "--out", str(out)]) == 0
     cmd = calls[0]
@@ -213,6 +229,79 @@ def test_record_images_needs_converted_dataset(tmp_path, monkeypatch):
     monkeypatch.setattr(rtab, "DATA", tmp_path / "data")
     with pytest.raises(SystemExit):
         main(["rtab", "record-images", str(tmp_path)])  # 沒有 rgb_sync/：還沒跑 scan convert
+    assert calls == []
+
+
+def _assert_record_images_rejected(tmp_path, monkeypatch, ds, message):
+    """RTAB-Map 的 RGB-D Images 來源初始化失敗時，無視窗模式下 dataRecorder 會卡死在看不見的對話框，所以一律先擋。"""
+    calls, _ = _capture(monkeypatch)
+    monkeypatch.setattr(rtab, "DATA", tmp_path / "data")
+    with pytest.raises(SystemExit, match=re.escape(message)):
+        main(["rtab", "record-images", str(ds)])
+    assert calls == []
+    assert not (tmp_path / "data").exists()  # 檢查在寫 ini、建資料夾之前
+
+
+def test_record_images_rejects_missing_calibration(tmp_path, monkeypatch):
+    ds = _dataset(tmp_path)
+    (ds / "calibration.yaml").unlink()
+    _assert_record_images_rejected(tmp_path, monkeypatch, ds, "calibration.yaml")
+
+
+def test_record_images_rejects_missing_depth_sync(tmp_path, monkeypatch):
+    ds = _dataset(tmp_path)
+    shutil.rmtree(ds / "depth_sync")
+    _assert_record_images_rejected(tmp_path, monkeypatch, ds, "depth_sync/ 或裡面是空的")
+
+
+def test_record_images_rejects_empty_rgb_sync(tmp_path, monkeypatch):
+    ds = _dataset(tmp_path)
+    for f in (ds / "rgb_sync").iterdir():
+        f.unlink()
+    _assert_record_images_rejected(tmp_path, monkeypatch, ds, "rgb_sync/ 或裡面是空的")
+
+
+def test_record_images_rejects_empty_depth_sync(tmp_path, monkeypatch):
+    ds = _dataset(tmp_path)
+    for f in (ds / "depth_sync").iterdir():
+        f.unlink()
+    _assert_record_images_rejected(tmp_path, monkeypatch, ds, "depth_sync/ 或裡面是空的")
+
+
+def test_record_images_counts_only_visible_files(tmp_path, monkeypatch):
+    ds = _dataset(tmp_path)
+    for f in (ds / "rgb_sync").iterdir():
+        f.unlink()
+    (ds / "rgb_sync" / ".DS_Store").write_text("")  # Finder 偷放的檔不算影像
+    (ds / "rgb_sync" / "old").mkdir()  # 子資料夾也不算
+    _assert_record_images_rejected(tmp_path, monkeypatch, ds, "rgb_sync/ 或裡面是空的")
+
+
+def test_record_images_rejects_unequal_counts(tmp_path, monkeypatch):
+    ds = _dataset(tmp_path, n=3)
+    next(iter((ds / "depth_sync").iterdir())).unlink()
+    _assert_record_images_rejected(tmp_path, monkeypatch, ds, "數量要一樣")
+
+
+@pytest.mark.parametrize("name", ["a,b", "a;b"])
+def test_record_images_rejects_comma_or_semicolon_in_path(tmp_path, monkeypatch, name):
+    ds = _dataset(tmp_path, name=name)  # 其他都正常，只有路徑有逗號／分號
+    _assert_record_images_rejected(tmp_path, monkeypatch, ds, "逗號或分號")
+
+
+def test_recovery_command(tmp_path, monkeypatch):
+    calls, envs = _capture(monkeypatch)
+    db = tmp_path / "rtabmap.tmp.db"
+    db.write_text("")
+    assert main(["rtab", "recovery", str(db)]) == 0
+    assert calls[0] == ["/bin/rtabmap-recovery", str(db)]
+    assert envs[0]["QT_QPA_PLATFORM"] == "offscreen"
+
+
+def test_recovery_missing_db_runs_nothing(tmp_path, monkeypatch):
+    calls, _ = _capture(monkeypatch)
+    with pytest.raises(SystemExit, match="找不到"):
+        main(["rtab", "recovery", str(tmp_path / "rtabmap.tmp.db")])
     assert calls == []
 
 
@@ -254,11 +343,57 @@ def test_ate_command_reports_rmse_in_cm_and_pair_count(tmp_path, capsys):
     assert "14.1 cm" in out and "4 個配對點" in out
 
 
+def test_missing_tool_is_one_chinese_line_not_a_traceback(tmp_path, monkeypatch):
+    def missing(name, dirs=rtab.TOOL_DIRS):
+        raise rtab.ToolMissing(f"找不到 {name}：安裝 RTAB-Map 0.23.8（見 rtabmap/README.md）")
+
+    monkeypatch.setattr(rtab, "find_tool", missing)
+    db = tmp_path / "2F.db"
+    db.write_text("")
+    with pytest.raises(SystemExit) as e:
+        main(["rtab", "view", str(db)])
+    assert str(e.value.code) == "找不到 rtabmap-databaseViewer：安裝 RTAB-Map 0.23.8（見 rtabmap/README.md）"
+
+
+def test_ate_without_time_overlap_is_one_chinese_line(tmp_path):
+    est, gt = tmp_path / "est.txt", tmp_path / "gt.txt"
+    est.write_text("".join(f"{t}.0 {t} 0 0 0 0 0 1\n" for t in (1, 2, 3)))
+    gt.write_text("".join(f"{t}.0 {t} 0 0 0 0 0 1\n" for t in (101, 102, 103)))
+    with pytest.raises(SystemExit) as e:
+        main(["rtab", "ate", str(est), str(gt)])
+    assert "無法比較" in str(e.value.code)
+
+
+def test_ate_missing_file_is_one_chinese_line(tmp_path):
+    gt = tmp_path / "gt.txt"
+    gt.write_text("1.0 0 0 0 0 0 0 1\n")
+    with pytest.raises(SystemExit) as e:
+        main(["rtab", "ate", str(tmp_path / "nope.txt"), str(gt)])
+    assert "找不到" in str(e.value.code) and "nope.txt" in str(e.value.code)
+
+
+def test_ate_malformed_trajectory_names_file_and_line(tmp_path):
+    est, gt = tmp_path / "est.txt", tmp_path / "gt.txt"
+    est.write_text("1.0 0 0 0 0 0 0 1\n2.0 oops 0 0 0 0 0 1\n")
+    gt.write_text("1.0 0 0 0 0 0 0 1\n")
+    with pytest.raises(SystemExit) as e:
+        main(["rtab", "ate", str(est), str(gt)])
+    assert "est.txt" in str(e.value.code) and "第 2 行" in str(e.value.code)
+
+
+def test_run_echoes_command_before_tool_output():
+    # stdout 被管線接走（寫日誌、tee）時 print 是緩衝的：沒 flush 的話「$ 指令」會排到工具輸出之後
+    code = "import sys; from scan import rtab; sys.exit(rtab._run([sys.executable, '-c', 'print(\"TOOL-OUTPUT\")']))"
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0
+    assert r.stdout.index("$ ") < r.stdout.index("TOOL-OUTPUT")
+
+
 def test_shell_scripts_brace_variables_before_fullwidth_text():
     # bash 3.2（macOS 內建）在 UTF-8 環境會把 "$DB_DIR；" 裡全形字的第一個位元組算進變數名稱，
     # set -u 下直接 "unbound variable" 結束，現場啟動就死在開 RTAB-Map 之前；bash -n 和 shellcheck 都抓不到
     unbraced = re.compile(r"\$[A-Za-z_][A-Za-z0-9_]*(?=[^\x00-\x7f])")
-    for script in (rtab.REPO / "scripts" / "start.sh", *rtab.REPO.glob("*.command")):
+    for script in (*rtab.REPO.glob("scripts/*.sh"), *rtab.REPO.glob("*.command")):
         for n, line in enumerate(script.read_text().splitlines(), 1):
             if not line.lstrip().startswith("#"):
                 assert not unbraced.search(line), f"{script.name}:{n} 變數後面直接接全形字，要寫成 ${{名稱}}：{line.strip()}"

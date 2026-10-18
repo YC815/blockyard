@@ -95,7 +95,7 @@ def images_camera(dataset: Path) -> dict[str, str]:
 
 def _run(cmd: list, headless: bool = True) -> int:
     cmd = [str(c) for c in cmd]
-    print("$ " + " ".join(cmd))
+    print("$ " + " ".join(cmd), flush=True)
     return subprocess.run(cmd, env=tool_env(cmd[0], headless)).returncode
 
 
@@ -112,10 +112,30 @@ def run_core_args(args) -> int:
     return 0
 
 
+def _count_images(folder: Path) -> int:
+    if not folder.is_dir():
+        return 0
+    return sum(1 for f in folder.iterdir() if f.is_file() and not f.name.startswith("."))
+
+
+def _check_images_dataset(dataset: Path) -> None:
+    """RGB-D Images 來源初始化失敗時，無視窗的 dataRecorder 會卡死在看不見的對話框，所以先在這裡擋掉。"""
+    if "," in str(dataset) or ";" in str(dataset):  # write_ini 不替值加引號；QSettings 讀到沒引號的逗號（清單分隔）或分號（註解）會把路徑讀壞
+        raise SystemExit(f"{dataset} 的路徑含有逗號或分號，RTAB-Map 讀了會卡住：把這個資料夾（或上層資料夾）改名")
+    if not (dataset / "calibration.yaml").is_file():
+        raise SystemExit(f"{dataset} 裡沒有 calibration.yaml：先跑 scan convert")
+    counts = {}
+    for name in ("rgb_sync", "depth_sync"):
+        counts[name] = _count_images(dataset / name)
+        if counts[name] == 0:
+            raise SystemExit(f"{dataset} 裡沒有 {name}/ 或裡面是空的：先跑 scan convert")
+    if counts["rgb_sync"] != counts["depth_sync"]:
+        raise SystemExit(f"rgb_sync/ 有 {counts['rgb_sync']} 張、depth_sync/ 有 {counts['depth_sync']} 張，數量要一樣：重新跑 scan convert")
+
+
 def run_record_images(args) -> int:
     dataset = args.dataset.resolve()
-    if not (dataset / "rgb_sync").is_dir():
-        raise SystemExit(f"{dataset} 裡沒有 rgb_sync/：先跑 scan convert")
+    _check_images_dataset(dataset)
     out = args.out or DATA / "db" / f"{dataset.name}_raw.db"
     out.parent.mkdir(parents=True, exist_ok=True)
     ini = DATA / "rtabmap_ini" / f"{dataset.name}.ini"
@@ -150,6 +170,12 @@ def run_export(args) -> int:
     ])
 
 
+def run_recovery(args) -> int:
+    if not args.db.exists():
+        raise SystemExit(f"找不到 {args.db}")
+    return _run([find_tool("rtabmap-recovery"), args.db])
+
+
 def run_view(args) -> int:
     return _run([find_tool("rtabmap-databaseViewer"), args.db], headless=False)
 
@@ -157,7 +183,13 @@ def run_view(args) -> int:
 def run_ate(args) -> int:
     from scan.ate import ate_rmse, read_trajectory
 
-    rmse, n = ate_rmse(read_trajectory(args.estimate), read_trajectory(args.groundtruth))
+    for p in (args.estimate, args.groundtruth):
+        if not p.exists():
+            raise SystemExit(f"找不到 {p}")
+    try:
+        rmse, n = ate_rmse(read_trajectory(args.estimate), read_trajectory(args.groundtruth))
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     print(f"ATE RMSE {rmse * 100:.1f} cm（{n} 個配對點）")
     return 0
 
@@ -188,6 +220,9 @@ def add_parser(sub) -> None:
     a.add_argument("--texture-size", type=int, default=8192)
     a.add_argument("--max-range", type=float, default=4.0, help="只用這個距離（公尺）以內的深度")
     a.set_defaults(run=run_export)
+    a = s.add_parser("recovery", help="救回沒正常關閉的暫存地圖（data/db/rtabmap.tmp.db）")
+    a.add_argument("db", type=Path)
+    a.set_defaults(run=run_recovery)
     a = s.add_parser("view", help="開 rtabmap-databaseViewer 檢查、刪除錯誤 loop")
     a.add_argument("db", type=Path)
     a.set_defaults(run=run_view)

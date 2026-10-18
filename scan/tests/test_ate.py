@@ -20,6 +20,13 @@ def test_read_trajectory_tum_and_rtabmap(tmp_path):
         np.testing.assert_allclose(traj[0][1], [1, 2, 3])
 
 
+def test_read_trajectory_names_file_and_line_of_bad_number(tmp_path):
+    path = tmp_path / "est.txt"
+    path.write_text("# t x y z qx qy qz qw\n1.0 0 0 0 0 0 0 1\n2.0 oops 0 0 0 0 0 1\n")
+    with pytest.raises(ValueError, match="est.txt 第 3 行"):
+        read_trajectory(path)
+
+
 def test_align_rigid_recovers_transform():
     rng = np.random.default_rng(0)
     src = rng.normal(size=(50, 3))

@@ -11,11 +11,14 @@ from scan.tum import associate
 
 def read_trajectory(path: Path) -> list[tuple[float, np.ndarray]]:
     out = []
-    for line in Path(path).read_text().splitlines():
+    for n, line in enumerate(Path(path).read_text().splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        vals = [float(x) for x in line.split()]
+        try:
+            vals = [float(x) for x in line.split()]
+        except ValueError:
+            raise ValueError(f"{path} 第 {n} 行不是數字：{line[:60]}") from None
         if len(vals) >= 8:
             out.append((vals[0], np.array(vals[1:4])))
     return out
