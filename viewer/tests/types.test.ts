@@ -1,0 +1,30 @@
+import { describe, expect, it } from 'vitest';
+import { parseSceneJson } from '../src/types';
+
+const valid = {
+  version: 1,
+  name: 'room',
+  up: '+Y',
+  unit: 'm',
+  render: 'scene.glb',
+  collision: 'collision.glb',
+  spawn: { position: [1, 1.3, -2], yaw: -1.57 },
+  bounds: { min: [0, 0, -6], max: [12, 2.5, 0] },
+  tiles: [{ name: 'tile_0_-1', min: [0, 0, -6], max: [10, 2.5, 0], faces: 100 }],
+  stats: { renderFaces: 100, collisionFaces: 50, removedFaces: 1, levelDeg: 0 },
+};
+
+describe('parseSceneJson', () => {
+  it('accepts a valid scene', () => {
+    expect(parseSceneJson(valid).spawn.position).toEqual([1, 1.3, -2]);
+  });
+  it('rejects wrong version', () => {
+    expect(() => parseSceneJson({ ...valid, version: 2 })).toThrow(/version/);
+  });
+  it('rejects a bad spawn', () => {
+    expect(() => parseSceneJson({ ...valid, spawn: { position: [1, 2], yaw: 0 } })).toThrow(/spawn/);
+  });
+  it('rejects non-objects', () => {
+    expect(() => parseSceneJson(null)).toThrow(/scene.json/);
+  });
+});

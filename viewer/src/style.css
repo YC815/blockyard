@@ -1,0 +1,46 @@
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #202428;
+  color: #eee;
+  font-family: -apple-system, 'PingFang TC', 'Heiti TC', sans-serif;
+}
+canvas {
+  display: block;
+}
+#hud {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  pointer-events: none;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre;
+  text-shadow: 0 1px 2px #000;
+}
+#hud .help {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.55);
+}
+#center {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  font-size: 20px;
+  text-shadow: 0 1px 3px #000;
+}
+#list {
+  padding: 32px;
+  font-size: 18px;
+}
+#list a {
+  display: block;
+  margin: 8px 0;
+  color: #8cf;
+}

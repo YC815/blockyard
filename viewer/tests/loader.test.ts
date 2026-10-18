@@ -1,0 +1,27 @@
+import { BoxGeometry, Group, Mesh, type MeshBasicMaterial, MeshStandardMaterial, Texture } from 'three';
+import { describe, expect, it } from 'vitest';
+import { collisionGeometryFrom, toUnlit } from '../src/loader';
+
+describe('loader helpers', () => {
+  it('collision geometry applies world transforms and merges meshes', () => {
+    const root = new Group();
+    const a = new Mesh(new BoxGeometry(1, 1, 1));
+    a.position.set(10, 0, 0);
+    root.add(a, new Mesh(new BoxGeometry(1, 1, 1)));
+    const g = collisionGeometryFrom(root);
+    g.computeBoundingBox();
+    expect(g.boundingBox!.max.x).toBeCloseTo(10.5);
+    expect(g.boundingBox!.min.x).toBeCloseTo(-0.5);
+  });
+
+  it('toUnlit keeps the texture', () => {
+    const tex = new Texture();
+    const mesh: Mesh = new Mesh(new BoxGeometry(), new MeshStandardMaterial({ map: tex }));
+    const root = new Group();
+    root.add(mesh);
+    toUnlit(root);
+    const m = mesh.material as MeshBasicMaterial;
+    expect(m.isMeshBasicMaterial).toBe(true);
+    expect(m.map).toBe(tex);
+  });
+});
