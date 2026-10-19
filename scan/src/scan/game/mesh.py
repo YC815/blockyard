@@ -87,8 +87,8 @@ def cylinder(p0, p1, r: float, sections: int = 12) -> trimesh.Trimesh:
     return trimesh.creation.cylinder(radius=r, segment=[p0, p1], sections=sections)
 
 
-def walls(outline_xz: np.ndarray, y0: float, y1: float, thick: float = 0.12) -> list[trimesh.Trimesh]:
-    """沿輪廓每一段蓋一面牆：內側面貼著輪廓、往房間外長 thick。外側用「中點往法向量走一點還在不在房間裡」判斷，不靠輪廓方向。"""
+def wall_segments(outline_xz: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """輪廓每一段 (a, b, 指向房間裡的單位法向量)，太短的略過。裡外用「中點往法向量走一點還在不在房間裡」判斷，不靠輪廓方向。"""
     from shapely.geometry import Point, Polygon
 
     room = Polygon(outline_xz)
@@ -101,10 +101,19 @@ def walls(outline_xz: np.ndarray, y0: float, y1: float, thick: float = 0.12) -> 
         if L < 1e-3:
             continue
         nrm = np.array([d[1], -d[0]]) / L
-        mid = (a + b) / 2
-        if room.contains(Point(*(mid + nrm * 0.02))):
+        if not room.contains(Point(*((a + b) / 2 + nrm * 0.02))):
             nrm = -nrm
-        c = mid + nrm * thick / 2
-        yaw = -np.arctan2(d[1], d[0])
-        out.append(box([c[0], (y0 + y1) / 2, c[1]], [L + thick, y1 - y0, thick], yaw))
+        out.append((a, b, nrm))
     return out
+
+
+def wall(a, b, inward, y0: float, y1: float, thick: float = 0.12) -> trimesh.Trimesh:
+    """一面牆：內側面貼著 a→b、往房間外長 thick。"""
+    c = (a + b) / 2 - inward * thick / 2
+    yaw = -np.arctan2(*(b - a)[::-1])
+    return box([c[0], (y0 + y1) / 2, c[1]], [np.linalg.norm(b - a) + thick, y1 - y0, thick], yaw)
+
+
+def walls(outline_xz: np.ndarray, y0: float, y1: float, thick: float = 0.12) -> list[trimesh.Trimesh]:
+    """沿輪廓每一段蓋一面牆（見 wall_segments、wall）。"""
+    return [wall(a, b, n, y0, y1, thick) for a, b, n in wall_segments(outline_xz)]

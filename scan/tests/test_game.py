@@ -78,3 +78,26 @@ def test_parts_export_glb(tmp_path):
     sc.export(tmp_path / "s.glb")
     back = trimesh.load(tmp_path / "s.glb")
     assert len(back.geometry) == 2
+
+
+
+def test_wallboard_snaps_to_nearest_wall_facing_inside():
+    from scan.game.layout import Layout
+    from scan.game.room import snap_to_wall
+
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [4, 0], [4, 3], [0, 3]], float), ceilings=[])
+    x, z, yaw = snap_to_wall(L, 2.0, 0.3)  # 靠近 z = 0 那面
+    assert (x, z) == pytest.approx((2.0, 0.0))
+    (_, m), *_ = F.place(F.WallBoard().parts(), x, z, yaw, 0.0)
+    assert m.bounds[0][2] == pytest.approx(0.0, abs=1e-6) and m.bounds[1][2] > 0  # 背面貼牆、往房間裡長
+
+
+def test_wall_zone_picks_material_by_room_region():
+    from scan.game.layout import Layout
+    from scan.game.room import wall_zone
+
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.zeros((0, 2)), ceilings=[])
+    spec = {"wall_zones": [{"name": "wall_study", "v_min": 0.6}]}
+    assert wall_zone(L, spec, [0.0, 2.0]) == "wall_study"
+    assert wall_zone(L, spec, [0.0, -1.0]) == "wall"
+    assert wall_zone(L, {}, [0.0, 2.0]) == "wall"

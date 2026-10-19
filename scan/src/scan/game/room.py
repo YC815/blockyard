@@ -16,10 +16,11 @@ import trimesh
 from scan.game import furniture as F
 from scan.game.layout import Layout, measure, to_room, to_world
 from scan.game.materials import horizontal_patch, median_color, plane_patch, srgb_to_linear, tileable
-from scan.game.mesh import Mat, Parts, slab, walls
+from scan.game.mesh import Mat, Parts, slab, wall, wall_segments
 
 KINDS = {"DiningTable": F.DiningTable, "ShellChair": F.ShellChair, "BarTable": F.BarTable, "Carrel": F.Carrel, "BarStool": F.BarStool,
-         "Banquette": F.Banquette, "Pendant": F.Pendant}
+         "Banquette": F.Banquette, "Pendant": F.Pendant, "WallBoard": F.WallBoard}
+NOT_FITTED = {"Pendant", "WallBoard"}  # 不用掃描點擬合：吊燈掃描量不到，白板直接貼牆
 FURNITURE_ARGS = {"length"}  # 個別項目可以覆蓋的尺寸
 ABSENT_CM = 10.0  # 推測的家具擬合後，表面離掃描點的中位距離（單向）還超過這麼多，判定那裡沒有東西
 
@@ -41,6 +42,19 @@ def item_world(L: Layout, it: dict):
     return float(x), float(z), -np.radians(it["rot"] + L.yaw_deg)
 
 
+def snap_to_wall(L: Layout, x: float, z: float) -> tuple[float, float, float]:
+    """(x, z) 投影到最近那面牆上；回傳 (x, z, place() 的 yaw)，家具本地 +z 朝房間裡。"""
+    p = np.array([x, z])
+    best = None
+    for a, b, n in wall_segments(L.outline):
+        d = b - a
+        q = a + np.clip((p - a) @ d / (d @ d), 0, 1) * d
+        if best is None or np.linalg.norm(p - q) < best[0]:
+            best = (np.linalg.norm(p - q), q, n)
+    _, q, n = best
+    return float(q[0]), float(q[1]), float(np.arctan2(n[0], n[1]))
+
+
 def build_furniture(L: Layout, spec: dict) -> list:
     out = []
     for it in spec["items"]:
@@ -48,6 +62,8 @@ def build_furniture(L: Layout, spec: dict) -> list:
         cls = KINDS[t.pop("kind")]
         t.update({k: it[k] for k in FURNITURE_ARGS if k in it})
         x, z, yaw = item_world(L, it)
+        if getattr(cls, "on_wall", False):
+            x, z, yaw = snap_to_wall(L, x, z)
         out.append((it, F.place(cls(**t).parts(), x, z, yaw, L.floor_y)))
     return out
 
@@ -59,7 +75,7 @@ def fit_items(L: Layout, spec: dict, scan_pts, progress=print) -> dict:
     spec = json.loads(json.dumps(spec))
     errs = []
     for it, parts in build_furniture(L, spec):
-        if spec["types"][it["type"]]["kind"] == "Pendant":
+        if spec["types"][it["type"]]["kind"] in NOT_FITTED:
             continue
         mesh = trimesh.util.concatenate([m for _, m in parts])
         c = trimesh.sample.sample_surface_even(mesh, 3000, seed=0)[0][:, [0, 2]].mean(0)
@@ -108,7 +124,7 @@ def add_seats(L: Layout, spec: dict, scan_pts, scan_nrm, progress=print) -> dict
 
     spec = json.loads(json.dumps(spec))
     hulls = {id(it): MultiPoint(np.vstack([m.vertices[:, [0, 2]] for _, m in parts])).convex_hull.buffer(0.05)
-             for it, parts in build_furniture(L, spec) if spec["types"][it["type"]]["kind"] != "Pendant"}
+             for it, parts in build_furniture(L, spec) if spec["types"][it["type"]]["kind"] not in NOT_FITTED}
     desks = [it for it in spec["items"] if it["type"] in DESKS]
     added = 0
     # 只排除同高度會撞到的：高腳椅塞在自習桌下面（座面在桌子範圍裡），所以找高腳椅時不排除自習桌
@@ -166,6 +182,15 @@ def wall_points(L: Layout) -> list:
         p = mid + inward / np.linalg.norm(inward) * 0.05
         out.append([p[0], L.floor_y + 1.6, p[1]])
     return out
+
+
+def wall_zone(L: Layout, spec: dict, mid_xz) -> str:
+    """牆段中點落在清單 wall_zones 哪一區（房間座標 u_min/u_max/v_min/v_max，沒給的那邊不限），就用那區的材質名；都不在用 wall。"""
+    u, v = to_room(np.asarray(mid_xz, float), L.yaw_deg)
+    for z in spec.get("wall_zones", []):
+        if z.get("u_min", -np.inf) <= u <= z.get("u_max", np.inf) and z.get("v_min", -np.inf) <= v <= z.get("v_max", np.inf):
+            return z["name"]
+    return "wall"
 
 
 WALL_TEX_H = 1.4  # 牆面材質取離地這個高度（高過長椅椅背）
@@ -233,9 +258,13 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
 
     # 布料、皮革、長椅、牆、天花板：遊戲版表面附近的掃描顏色（掃描貼圖已處理遮擋，比直接拿照片取色穩；
     # 牆用照片正射截圖會截到長椅軟墊，先用單色）
-    fallback = {"fabric_green": (0.6, 0.65, 0.63), "leather_tan": (0.5, 0.42, 0.33), "fabric_light": (0.78, 0.8, 0.76), "wall": (0.6, 0.58, 0.58),
+    fallback = {"fabric_green": (0.6, 0.65, 0.63), "leather_tan": (0.5, 0.42, 0.33), "fabric_light": (0.78, 0.8, 0.76), "wall": (0.6, 0.58, 0.58), "board_white": (0.88, 0.9, 0.9), "bench_wood": (0.55, 0.42, 0.3),
                 "ceiling0": (0.86, 0.86, 0.84), "ceiling1": (0.16, 0.22, 0.26)}
-    picked = spec.get("colors", {})  # 清單裡看照片定的顏色優先（掃描與照片自動取色都會被陰影、背光帶偏）
+    picked = dict(spec.get("colors", {}))  # 清單裡看照片定的顏色優先（掃描與照片自動取色都會被陰影、背光帶偏）
+    for z in spec.get("wall_zones", []):  # 分區的牆色：沒指定就跟一般牆一樣從掃描取
+        fallback.setdefault(z["name"], fallback["wall"])
+        if "srgb" in z:
+            picked.setdefault(z["name"], {"srgb": z["srgb"], "from": z.get("from", "")})
     for name, fb in fallback.items():
         if name not in parts.meshes:
             continue
@@ -270,8 +299,8 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     P = Parts()
     top = max(h for _, h in L.ceilings) if L.ceilings else 2.6
     P.add("floor", slab(L.outline, L.floor_y - 0.05, L.floor_y))
-    for w in walls(L.outline, L.floor_y, L.floor_y + top + 0.05):
-        P.add("wall", w)
+    for a, b, n in wall_segments(L.outline):
+        P.add(wall_zone(L, spec, (a + b) / 2), wall(a, b, n, L.floor_y, L.floor_y + top + 0.05))
     for k, (poly, h) in enumerate(L.ceilings):
         for g in (poly.geoms if isinstance(poly, MultiPolygon) else [poly]):
             ring = np.array(g.exterior.coords)[:-1]

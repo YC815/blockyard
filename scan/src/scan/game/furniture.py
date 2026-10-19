@@ -153,7 +153,7 @@ class BarStool:
 
 @dataclass
 class Banquette:
-    """靠牆軟墊長椅：木紋底座、淺灰綠座墊、靠牆椅背（照片 #126、#1728）。沿 x 長 length，靠牆側在 −z。"""
+    """靠牆軟墊長椅：深色木底座（比桌面深，照片 #5720、#132）、淺灰綠座墊、靠牆椅背（照片 #126、#1728）。沿 x 長 length，靠牆側在 −z。"""
 
     length: float = 2.0
     seat_h: float = 0.45
@@ -164,7 +164,7 @@ class Banquette:
     def parts(self) -> list[Part]:
         L, sh, d = self.length, self.seat_h, self.depth
         return [
-            ("wood", box([0, (sh - 0.10) / 2, 0.01], [L, sh - 0.10, d - 0.02])),
+            ("bench_wood", box([0, (sh - 0.10) / 2, 0.01], [L, sh - 0.10, d - 0.02])),
             ("fabric_light", box([0, sh - 0.05, 0], [L, 0.10, d])),
             ("fabric_light", box([0, (sh + self.back_h) / 2, -d / 2 + self.back_t / 2], [L, self.back_h - sh, self.back_t])),
         ]
@@ -191,6 +191,26 @@ class Pendant:
             top = b + 0.28
         return [shade, ("black_metal", cylinder([0, top, 0], [0, self.ceiling, 0], 0.003, 6)),
                 *([("lamp_glow", trimesh.creation.cylinder(radius=0.08, height=0.01).apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0])).apply_translation([0, b + 0.005, 0]))] if self.style != "globe" else [])]
+
+
+@dataclass
+class WallBoard:
+    """牆上的白板：白色薄板，下緣一條黑色板溝（照片 #132、#6086 後牆三片；高度從 wall 20 照片正射截圖量：板溝離地約 1.16 m）。
+    背面貼牆（本地 z = 0）、正面朝 +z。清單只要給大概位置，組房間時貼到最近的牆上。"""
+
+    width: float = 1.7
+    bottom: float = 1.18
+    top: float = 2.25
+    thick: float = 0.02
+    tray: bool = True
+    on_wall = True
+
+    def parts(self) -> list[Part]:
+        b, t, w = self.bottom, self.top, self.width
+        out: list[Part] = [("board_white", box([0, (b + t) / 2, self.thick / 2], [w, t - b, self.thick]))]
+        if self.tray:
+            out.append(("black_metal", box([0, b - 0.02, 0.03], [w, 0.04, 0.06])))
+        return out
 
 
 def place(parts: list[Part], x: float, z: float, yaw: float, floor_y: float) -> list[Part]:
