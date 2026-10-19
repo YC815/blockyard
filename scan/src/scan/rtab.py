@@ -352,6 +352,15 @@ def run_loops(args) -> int:
     return 0
 
 
+def run_icp(args) -> int:
+    from scan.chunkalign import add_icp_loops
+
+    if not args.db.exists():
+        raise SystemExit(f"找不到 {args.db}")
+    print(f"幾何閉環補了 {add_icp_loops(args.db, args.raw, progress=lambda m: print(m, flush=True))} 個")
+    return 0
+
+
 def run_bridge(args) -> int:
     if not args.db.exists():
         raise SystemExit(f"找不到 {args.db}")
@@ -541,6 +550,10 @@ def add_parser(sub) -> None:
     a = s.add_parser("loops", help="在整張地圖找位置相近、時間相隔遠的關鍵幀補閉環（補重力連線之後）")
     a.add_argument("db", type=Path)
     a.set_defaults(run=run_loops)
+    a = s.add_parser("icp", help="每 30 秒一塊各自融合、用 ICP 對齊前面的塊，偏得明顯就補閉環（影像閉環接不上的漂移）")
+    a.add_argument("db", type=Path)
+    a.add_argument("--raw", type=Path, required=True, help="原始錄影資料夾")
+    a.set_defaults(run=run_icp)
     a = s.add_parser("gravity", help="依原始錄影的 IMU 幫 db 補重力連線（匯出時軌跡會對準重力）")
     a.add_argument("db", type=Path)
     a.add_argument("--raw", type=Path, nargs="+", required=True, help="原始錄影資料夾（合併過的 db 給多段）")

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 一段錄影 → 網頁場景。段資料夾的結構見 docs/資料結構.md（data/projects/<專案>/段/<時間>_<段名>/）。
-#   convert → record-images → reprocess --odom（中間幀也存）＋接回跟丟的地圖＋重力連線＋補閉環＋品質檢查 → fuse（TSDF＋烘貼圖）→ build
+#   convert → record-images → reprocess --odom（中間幀也存）＋接回跟丟的地圖＋重力連線＋補閉環＋幾何閉環＋品質檢查 → fuse（TSDF＋烘貼圖）→ build
 #   bash scripts/build-raw.sh [--preview] data/projects/<專案>/段/<段資料夾>
 # --preview：快速預覽，3 cm 格子、只有頂點色，看哪裡沒掃到 → <段>/預覽/。3 分半的錄影約 5 分鐘。
 # 不加：正式模型 → <段>/模型/（3 分半的錄影約 9 分鐘、記憶體高峰約 5.5 GB），做完刪掉 work/（轉檔、raw.db），
@@ -119,6 +119,8 @@ if [[ $(wc -l < "$RAW/accel.csv" 2>/dev/null || echo 0) -gt 100 ]]; then
 fi
 # 閉環太少時軌跡會慢慢漂（自主教室：地板 4 分鐘飄 25 cm），在整張地圖上補找；已經有的不重複加
 "$SCAN" rtab loops "$DB"
+# 影像閉環接不上的整塊偏移（自主教室最後 2 分鐘偏 35 cm、左右牆各兩份），用形狀對齊補；已加過的先刪再重算
+"$SCAN" rtab icp "$DB" --raw "$RAW"
 CHECK_OUT="$("${CHECK[@]}")"
 while IFS= read -r line; do
   case "$line" in
