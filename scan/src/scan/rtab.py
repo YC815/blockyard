@@ -352,6 +352,24 @@ def run_loops(args) -> int:
     return 0
 
 
+def run_floor(args) -> int:
+    from scan.floorfix import FIX_FILE, compute, write
+    from scan.fuse import open_segs
+
+    if not args.db.exists():
+        raise SystemExit(f"找不到 {args.db}")
+    (seg,) = open_segs([args.raw])
+    stamps, floor, dz = compute(seg, camera_poses(args.db, floor_fix=False))
+    seen = np.isfinite(floor)
+    print(f"地板高度：{seen.sum()}/{len(floor)} 個取樣量得到，範圍 {np.nanmin(floor):+.2f} ~ {np.nanmax(floor):+.2f} m；修正量最大 {np.abs(dz).max() * 100:.0f} cm")
+    if not seen.any() or np.abs(dz).max() < 0.03:
+        print("地板沒有明顯漂移，不寫修正")
+        return 0
+    write(args.db.parent / FIX_FILE, stamps, dz)
+    print(f"寫入 {args.db.parent / FIX_FILE}")
+    return 0
+
+
 def run_icp(args) -> int:
     from scan.chunkalign import add_icp_loops
 
@@ -414,8 +432,9 @@ def disconnected_segments(db: Path) -> list[tuple[float, float, int]]:
     return [tuple(x) for x in out]
 
 
-def camera_poses(db: Path) -> list[tuple[float, np.ndarray]]:
-    """rtabmap-export 優化後的相機（光學座標）位姿：[(時間戳記秒, 4×4 相機→地圖)]，只含跟第一段相連的節點。"""
+def camera_poses(db: Path, floor_fix: bool = True) -> list[tuple[float, np.ndarray]]:
+    """rtabmap-export 優化後的相機（光學座標）位姿：[(時間戳記秒, 4×4 相機→地圖)]，只含跟第一段相連的節點。
+    db 旁有 floor_fix.json（scan rtab floor 算的地板高度修正）就套上，floor_fix=False 不套。"""
     with tempfile.TemporaryDirectory() as d:
         rc = subprocess.run(
             [str(c) for c in (find_tool("rtabmap-export"), "--poses_camera", "--poses_format", 11, "--Optimizer/GravitySigma", GRAVITY_SIGMA, "--output", "p", "--output_dir", d, db)],
@@ -425,7 +444,12 @@ def camera_poses(db: Path) -> list[tuple[float, np.ndarray]]:
         if rc != 0 or not files:
             raise RuntimeError(f"rtabmap-export 匯出位姿失敗（結束碼 {rc}）")
         stamps = [float(line.split()[0]) for line in files[0].read_text().splitlines() if line.strip() and not line.startswith("#")]
-        return list(zip(stamps, load_poses(files[0])))
+        poses = list(zip(stamps, load_poses(files[0])))
+    if floor_fix:
+        from scan.floorfix import FIX_FILE, apply
+
+        poses = apply(Path(db).parent / FIX_FILE, poses)
+    return poses
 
 
 def run_check(args) -> int:
@@ -554,6 +578,10 @@ def add_parser(sub) -> None:
     a.add_argument("db", type=Path)
     a.add_argument("--raw", type=Path, required=True, help="原始錄影資料夾")
     a.set_defaults(run=run_icp)
+    a = s.add_parser("floor", help="同一層樓、地板全平的段：量每秒的地板高度，把軌跡高度漂移（z）的修正寫進 db 旁的 floor_fix.json")
+    a.add_argument("db", type=Path)
+    a.add_argument("--raw", type=Path, required=True, help="原始錄影資料夾")
+    a.set_defaults(run=run_floor)
     a = s.add_parser("gravity", help="依原始錄影的 IMU 幫 db 補重力連線（匯出時軌跡會對準重力）")
     a.add_argument("db", type=Path)
     a.add_argument("--raw", type=Path, nargs="+", required=True, help="原始錄影資料夾（合併過的 db 給多段）")
