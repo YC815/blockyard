@@ -13,6 +13,7 @@ dependencies = [
     "opencv-python>=5.0.0.93",
     "pillow>=13.0.0",
     "pyorbbecsdk2>=2.1.2",
+    "rtree>=1.4.1",
     "scipy>=1.18.1",
     "trimesh>=5.1.1",
 ]
