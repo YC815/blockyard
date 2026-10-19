@@ -12,8 +12,10 @@
 
 ## 2. 現場怎麼用
 
-1. 出發前雙擊 `doctor.command` 自檢相機。
-2. 雙擊 `start.command` → 輸入電腦密碼（macOS 開 Orbbec 要 root）。相機同一時間只能被一個程式開，腳本會先檢查風阻遊戲（port 8000）、閃身步（port 8765）、`scan record`／`scan doctor`、OrbbecViewer、另一個 RTAB-Map，有就停下來告訴你。
+> 目前不使用：336L 接不上（RTAB-Map 內附 Orbbec SDK 2.8.7 的彩色串流起不來）。現場改用管理頁「開始錄影」→「快速預覽」，見專案最上層 `README.md`。下面留作紀錄。
+
+1. 出發前雙擊 `開始.command`，管理頁按「相機自檢」（或直接雙擊 `scripts/doctor.command`）。
+2. 雙擊 `scripts/start.command` → 輸入電腦密碼（macOS 開 Orbbec 要 root）。相機同一時間只能被一個程式開，腳本會先檢查風阻遊戲（port 8000）、閃身步（port 8765）、`scan record`／`scan doctor`、OrbbecViewer、另一個 RTAB-Map，有就停下來告訴你。
 3. RTAB-Map 開啟後：「File → New database」（⌘N）→ 左上「▶ Start」開始建圖 → 走完按「■ Stop」→「File → Close database」→ 跳出「Save the new database?」按 **Save** → 存檔視窗把檔名改成段名（例如 `2F-東側.db`），存進 `data/db/`。
    - New database 不會問檔名，直接在工作目錄（預期是 `data/db/`）建 `rtabmap.tmp.db`；名字要到存檔視窗才打。預設檔名是日期（`yyMMdd-hhmmss.db`），要改掉。
    - **絕不按 Discard**：它會把這一段直接刪掉。Mac 上這顆鈕可能寫成「Don't Save」，也不能按。
@@ -35,10 +37,13 @@ RTAB-Map 異常結束時，畫面會寫出結束代碼，暫存地圖留在 `dat
 - `[core]`：核心參數，以 `--名稱 值` 帶給 GUI 和所有離線工具。
   - odometry 處理到的每一幀都存成節點並保留影像（`Rtabmap/CreateIntermediateNodes`、`Mem/IntermediateNodeDataKept`），回家才能重算 odometry。odometry 自己的緩衝（`Odom/ImageBufferSize`，預設 1）處理得比相機慢就丟幀，所以要靠下面的 `imgRate` 讓它跟得上；`Rtabmap/ImageBufferSize = 30` 只管 odometry 之後（建圖後端）的緩衝。
   - `Vis/MaxDepth = 6`：336L 可信的深度是 0.25–6 m，特徵只用 6 m 內的點。
-- `[live_camera]`：現場相機設定，每次 `start.command` 都會寫進 `data/rtabmap_home/.rtabmap/rtabmap.ini` 的 `[Camera]` 段；GUI 裡改的其他設定會保留。`imgRate = 15` 把相機限在 15 fps（odometry 跟得上，無風扇的筆電也比較不容易降頻）；`IMU\strategy` 必須 ≥ 1，否則 odometry 不用 IMU。
+- `[live_camera]`：現場相機設定，每次 `scripts/start.command` 都會寫進 `data/rtabmap_home/.rtabmap/rtabmap.ini` 的 `[Camera]` 段；GUI 裡改的其他設定會保留。`imgRate = 15` 把相機限在 15 fps（odometry 跟得上，無風扇的筆電也比較不容易降頻）；`IMU\strategy` 必須 ≥ 1，否則 odometry 不用 IMU。
 - 看目前會帶哪些參數：`scan/.venv/bin/scan rtab core-args`。
 
 ## 4. 回家處理
+
+**現在的正式流程是 `scripts/build-raw.sh`（單段）與 `scripts/merge-scenes.sh`（合併），管理頁按按鈕跑的就是它們，見專案 README「流程」。**
+網格改用 `scan fuse`（TSDF＋烘貼圖）、合併改用 `scan merge`（自己對齊），原因見第 8 節。這一節與第 5 節留著當底層指令的參考。
 
 跑得久的指令前面加 `caffeinate -i`：Mac 沒人碰會睡著，匯出會停在半路。
 
@@ -62,7 +67,7 @@ caffeinate -i scan/.venv/bin/scan build data/export/2F --name 2F
 
 ## 5. 備援路線（RTAB-Map 開不了 336L）
 
-雙擊 `record.command` 錄 → `scan convert --every 2` → `scan rtab record-images` → `scan rtab reprocess --odom` → 同上（`view`、`export`、`build`）：
+管理頁「開始錄影」（`scripts/record.command`）錄 → `scan convert --every 2` → `scan rtab record-images` → `scan rtab reprocess --odom` → 同上（`view`、`export`、`build`）：
 
 ```bash
 caffeinate -i scan/.venv/bin/scan convert data/raw/<資料夾> --every 2   # → data/rtabmap_in/<資料夾>/（30 fps 抽成 15 fps）
@@ -70,13 +75,13 @@ caffeinate -i scan/.venv/bin/scan rtab record-images data/rtabmap_in/<資料夾>
 caffeinate -i scan/.venv/bin/scan rtab reprocess data/db/<資料夾>_raw.db --out data/db/<資料夾>.db --odom
 ```
 
-`<資料夾>` 是 `data/raw/` 底下那一段的資料夾名稱，例如 `20261018-115950_2F-東側-01`。
+`<資料夾>` 是錄影資料夾。現在的專案結構裡是 `data/projects/<專案>/段/<段資料夾>/raw/`（`docs/資料結構.md`），這些底層指令接受任何路徑。
 
-`scan convert` 一律加 `--every 2`：`scan record` 錄的是 30 fps，`scan convert` 預設每幀都轉，`reprocess --odom` 每幀一個節點，而 export 每幀約 0.6 秒。不抽幀的話，備援錄 3 分鐘約 5400 幀（export 約 54 分鐘），5 分鐘約 9000 幀，記憶體超過任何實測。加了 `--every 2` 降到 15 fps，幀數和主路線同量級（3 分鐘約 2700 幀），段長也照主路線 3–5 分鐘。**`--every 2` 還沒用端到端驗證過**（e2e 轉的是 TUM 全部 2488 幀，沒加 `--every`）；週一清單第 17 項要錄 1–2 分鐘實測，記下幀數與 export 秒數。
+`scan convert` 一律加 `--every 2`：`scan record` 錄的是 30 fps，抽成 15 fps，odometry 照樣跟得上（跨域 3296 幀實測，見第 8 節）。`build-raw.sh` 會照 `meta.json` 的 fps 自動決定。
 
 `record-images` 開跑前會先檢查：資料夾裡要有 `calibration.yaml`、`rgb_sync/` 和 `depth_sync/` 不能是空的、兩邊張數要一樣、路徑（連同整個 repo 放的位置）不能有逗號 `,` 或分號 `;`。不通過就用一行中文說明並結束，不會去開 RTAB-Map：它的 RGB-D Images 來源一旦初始化失敗，無視窗的 dataRecorder 會卡在看不見的對話框，永遠不結束也沒有訊息。空格、中文、`=` 都沒問題；`scan record` 取的段名也會自動把這些字元換成 `-`。
 
-這條路 RTAB-Map 用不到 IMU，`scan build` 會用地板把地圖校正水平。
+RTAB-Map 讀影像資料夾時不讀 IMU：`scan rtab gravity` 依原始錄影的 IMU 自己補重力連線，`scan build --imu` 用 IMU 校正地板（第 8 節）。
 
 備援錄了好幾段時，每一段都要各自跑完上面三步變成 `.db`，再用 `caffeinate -i scan/.venv/bin/scan rtab reprocess data/db/段A.db data/db/段B.db --out data/db/合併.db`（不加 `--odom`）合併。
 
@@ -114,3 +119,37 @@ RTAB-Map 0.23.8、Apple Silicon、TUM 640×480、300 幀：
 `export` 的時間大致跟幀數成正比，每幀約 0.6 秒：它對每一幀（含中間幀）都算一次貼圖（log 的 `Processed camera N/總數`）。記憶體高峰 2488 幀是 6479 MB（約 6.3 GB）、2986 幀是 5589 MB（約 5.5 GB），不是幀數越多越高，原因沒查。現場主路線 15 fps 錄 10 分鐘約 9000 幀，備援 30 fps 不抽幀的話 5 分鐘就是 9000 幀，沒有量過會用多少，16 GB 的 Mac 可能不夠。週一要實測（見 `docs/週一測試清單.md` 第 14、17 項）。
 
 `rtabmap-export` 有 `--density_radius`、`--density_angle`（每隔這個距離和角度只留一個位姿來組成點雲），我們包的 `scan rtab` 還沒有這兩個參數。直接呼叫 `rtabmap-export`（其餘旗標同上）對同一個 2488 幀的 db 試過 `--density_radius 0.1 --density_angle 15`（只留 206 個位姿組點雲）：626 秒（快 2.5 倍），記憶體高峰 5783 MB（比 6479 MB 少約 11%）。貼圖那一步仍然對 2488 幀各算一次（`Processed camera N/2488`），記憶體為什麼沒降沒查。所以它能省不少時間，記憶體只省一成。
+
+## 8. 跨域實測（2026-10-19，336L 備援錄影 3 分 40 秒，M3 Air 16 GB）
+
+正式流程（`build-raw.sh`）每一步：
+
+| 步驟 | 時間 | 記憶體高峰 |
+| --- | --- | --- |
+| 1 轉檔（6591 幀抽成 3296 幀） | 2 分 | 0.5 GB |
+| 2 寫成資料庫（`Images\sync_stamps=false`：不照時間播放） | 15 秒 | 0.3 GB |
+| 3 重算軌跡＋重力連線＋檢查 | 2 分 | 0.6 GB |
+| 4 `scan fuse`（TSDF 1 cm、2 m 內、40 萬面；烘貼圖） | 4 分 | 5.5 GB |
+| 5 `scan build --imu` | 4 秒 | 1.7 GB |
+
+合併跨域＋跨域小空間（`merge-scenes.sh`）：7 分；`scan merge` 自動對齊找到 16 組候選、13 組一致。
+
+做過的比較（「地板有兩層的格子」：轉正後把地板切成 10 cm 格，一格裡有兩個高度差 2.5 cm 以上的算一格）：
+
+| 做法 | 結果 |
+| --- | --- |
+| `rtabmap-export` 預設（全部 3296 幀當貼圖照片） | 每張照片在貼圖上只剩約 140 px 寬，很糊 |
+| 只用關鍵幀貼圖 | 約 550 px 寬，清楚；但形狀仍是 Poisson 擬合，波浪 |
+| TSDF 全部幀、3 m、沒補重力 | 疊兩層 5.2% |
+| TSDF 全部幀、3 m、每一幀都補重力 | 11.4%：走路時的加速度把中間幀各拉偏幾度 |
+| TSDF 全部幀、2 m、只在關鍵幀補重力 | 2.2%（另一次重算 7.3%：RTAB-Map 每次結果略不同） |
+| TSDF 只用關鍵幀（217 幀） | 1.6%，但覆蓋少一半、表面粗糙 |
+| 只融合轉得慢的幀 | 5.8%：轉速不是原因 |
+
+其他實測：
+
+- 跟丟：`Vis/MinInliers` 門檻 20，跨域第 770 幀附近只配到 15–24 個特徵，RANSAC 運氣差就跟丟；預設跟丟後不恢復（3296 幀廢了 2526 幀）。`Vis/MaxFeatures 2000`＋`Odom/ResetCountdown 1` 後跟丟一次就重開一段，靠閉環接回。
+- 重力：沒補時跨域小空間 31–41 秒間軌跡轉歪約 20°（中段的牆倒下來），補了降到 7° 內；IMU 與找地板估的上方差 0.1–0.3°。
+- RTAB-Map 合併（`reprocess a.db b.db`）跨域＋跨域小空間：預設參數接不上；`Rtabmap/LoopThr 0.05`、`Vis/MinInliers 15` 三次只接上一次。所以 `scan merge` 自己對齊。
+- open3d 0.20：legacy `ScalableTSDFVolume` 永遠 0 面，用 tensor `VoxelBlockGrid`；`slam.Model.track_frame_to_model` 對 uint16 深度做雙邊濾波會丟錯。試過自己做 frame-to-model ICP 想壓掉疊層：TSDF 投射出的深度系統性偏深約 3 mm，修正會一路累積，沒採用。
+

@@ -1,26 +1,52 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Plugin } from 'vite';
+import type { Connect, Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
+import { apiHandler } from './api-middleware.ts';
+import { JobRunner } from './jobs.ts';
 import { scenesHandler } from './scenes-middleware.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SCENES_DIR = process.env.SCAN_BUILD_DIR ?? path.resolve(here, '../data/build');
+const ROOT = path.resolve(here, '..');
+// 網頁漫遊的場景（/scenes）與管理頁的專案都在這裡；SCAN_BUILD_DIR 可以換成別的資料夾
+const PROJECTS_DIR = process.env.SCAN_BUILD_DIR ? path.resolve(process.env.SCAN_BUILD_DIR) : path.resolve(ROOT, 'data/projects');
 
 function scenes(): Plugin {
   return {
     name: 'campus-scenes',
     configureServer(server) {
-      server.middlewares.use('/scenes', scenesHandler(SCENES_DIR));
+      server.middlewares.use('/scenes', scenesHandler(PROJECTS_DIR));
     },
     configurePreviewServer(server) {
-      server.middlewares.use('/scenes', scenesHandler(SCENES_DIR));
+      server.middlewares.use('/scenes', scenesHandler(PROJECTS_DIR));
+    },
+  };
+}
+
+/** 掛 /api（管理頁），並開始排程背景工作；伺服器關掉（含改設定後 Vite 自己重啟）就停排程，正在跑的工作不受影響。 */
+function mountAdmin(middlewares: Connect.Server, httpServer: { once(e: 'close', f: () => void): unknown } | null): void {
+  const runner = new JobRunner({ root: ROOT, projectsDir: PROJECTS_DIR });
+  middlewares.use('/api', apiHandler({ runner }));
+  // 測試會開真的 dev server（scenes-mount.test.ts），不能讓它去跑工作紀錄裡排隊的工作
+  if (process.env.VITEST) return;
+  runner.start();
+  httpServer?.once('close', () => runner.stop());
+}
+
+function admin(): Plugin {
+  return {
+    name: 'campus-admin',
+    configureServer(server) {
+      mountAdmin(server.middlewares, server.httpServer);
+    },
+    configurePreviewServer(server) {
+      mountAdmin(server.middlewares, server.httpServer);
     },
   };
 }
 
 export default defineConfig({
-  plugins: [scenes()],
+  plugins: [scenes(), admin()],
   build: {
     // three 本身就約 700 kB，而且這個 viewer 一開場就要用到全部程式，拆包沒有好處；不要為了預設的 500 kB 門檻一直警告。
     chunkSizeWarningLimit: 1024,

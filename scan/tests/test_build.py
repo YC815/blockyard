@@ -95,6 +95,21 @@ def test_build_levels_tilted_floor(tmp_path):
     assert np.degrees(np.arccos(np.clip(np.abs(floor[:, 1]).min(), -1, 1))) < 0.1
 
 
+def test_build_levels_with_given_up_beyond_floor_limit(tmp_path):
+    # 地板歪 35°（超過找地板的 25° 上限），給 IMU 的上方向量就能校正
+    out = tmp_path / "build" / "imu"
+    a = np.radians(35)
+    up = np.array([0, -np.sin(a), np.cos(a)])  # make_export 繞 x 轉 35° 後，原本的 z 軸
+    notes = []
+    info = build(make_export(tmp_path, tilt_deg=35.0), out, "imu", progress=notes.append, up=up)
+    assert info["stats"]["levelDeg"] == pytest.approx(35.0, abs=0.05)
+    assert any("IMU" in n for n in notes) and not any("超過" in n for n in notes)
+    mesh = trimesh.load(out / "collision.glb", force="mesh", process=False)
+    n = mesh.face_normals
+    floor = n[np.abs(n[:, 1]) > 0.9]
+    assert np.degrees(np.arccos(np.clip(np.abs(floor[:, 1]).min(), -1, 1))) < 0.1
+
+
 def test_cli_build(tmp_path):
     folder = make_export(tmp_path)
     out = tmp_path / "cli"

@@ -70,9 +70,14 @@ def segment_dirname(name: str, now: datetime | None = None) -> str:
 
 
 class SegmentWriter:
-    def __init__(self, root: Path, name: str, calib: Calib, meta: dict, now: datetime | None = None):
+    def __init__(self, root: Path, name: str, calib: Calib, meta: dict, now: datetime | None = None, subdir: str = ""):
+        """root/<時間>_<段名>/ 底下寫錄影；subdir＝"raw" 時寫進 root/<時間>_<段名>/raw/（專案結構，見 docs/資料結構.md）。"""
         now = now or datetime.now()
         self.path = Path(root) / segment_dirname(name, now)
+        if subdir:
+            if self.path.exists():  # 同一秒又開一段：段資料夾已經在了，不能沿用
+                raise FileExistsError(f"{self.path} 已存在")
+            self.path = self.path / subdir
         (self.path / "color").mkdir(parents=True, exist_ok=False)
         (self.path / "depth").mkdir()
         calib.save(self.path / "calib.json")

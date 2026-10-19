@@ -28,7 +28,9 @@ from scan.meshops import (
     tile_groups,
     transform_points,
 )
+from scan.imu import map_up
 from scan.paths import DATA, REPO
+from scan.rawfmt import SegmentReader
 
 
 def _r3(v) -> list[float]:
@@ -128,7 +130,10 @@ def _publish(out_dir: Path, scene: trimesh.Scene, collision: trimesh.Trimesh, in
         raise
 
 
-def build(source, out_dir, name, poses_path=None, tile_m=10.0, min_area=0.25, collision_faces=300_000, progress=print) -> dict:
+def build(
+    source, out_dir, name, poses_path=None, tile_m=10.0, min_area=0.25, collision_faces=300_000, progress=print, up=None
+) -> dict:
+    """up：RTAB-Map 座標（z 上）的上方向量，通常來自 IMU（scan.imu.start_up）；None 時找地板估。"""
     source, out_dir = Path(source), Path(out_dir)
     _check_replaceable(out_dir)
     mesh_path = find_mesh(source)
@@ -145,14 +150,22 @@ def build(source, out_dir, name, poses_path=None, tile_m=10.0, min_area=0.25, co
     for p in parts:  # RTAB-Map（z 上）→ glTF（Y 上）
         p.vertices = transform_points(p.vertices, ROS_TO_GLTF)
     allv, allf = _concat(parts)
-    up = find_up(allv, allf)
+    floor_up = find_up(allv, allf)
+    imu_used = up is not None  # IMU 量的是重力，沒有找地板的 25° 上限
+    if up is None:
+        up = floor_up
+    else:
+        up = ROS_TO_GLTF[:3, :3] @ np.asarray(up, float)
+        up /= np.linalg.norm(up)
+        diff = float(np.degrees(np.arccos(np.clip(up @ floor_up, -1, 1))))
+        progress(f"用 IMU 的重力方向校正（和找地板估的差 {diff:.1f}°）")
     level = level_matrix(up)
     level_deg = float(np.degrees(np.arccos(np.clip(up @ UP, -1, 1))))
     for p in parts:
         p.vertices = transform_points(p.vertices, level)
     world = level @ ROS_TO_GLTF
     progress(f"地板傾斜 {level_deg:.2f}°" + ("，已校正" if level_deg >= 0.5 else ""))
-    for note in _level_notes(allv, allf, up, level_deg):
+    for note in _level_notes(allv, allf, up, 0.0 if imu_used else level_deg):
         progress(note)
 
     mv, mf = merge_positions(*_concat(parts))
@@ -261,6 +274,7 @@ def add_parser(sub) -> None:
     p.add_argument("--min-area", type=_min_area, default=0.25, help="小於這個面積（m²）的不相連碎片會被刪掉")
     p.add_argument("--collision-faces", type=_collision_faces, default=300_000, help="碰撞網格目標面數")
     p.add_argument("--pack", action="store_true", help="用 gltf-transform 壓縮 scene.glb（需先在 viewer/ 跑 pnpm install）")
+    p.add_argument("--imu", type=Path, help="原始錄影資料夾（data/raw/<段>）：用每個位姿當下的加速度決定上方，不找地板")
     p.set_defaults(run=run)
 
 
@@ -281,10 +295,20 @@ def _pack(glb: Path) -> int:
     return 0
 
 
+def _imu_up(seg_dir: Path, source: Path, poses_path: Path | None):
+    """每個位姿當下的 IMU 上方轉到地圖座標取中位數。要軌跡檔的時間戳記（rtabmap-export --poses 的第一欄）。"""
+    poses_path = poses_path or find_poses(find_mesh(source))
+    if poses_path is None:
+        raise ValueError("--imu 需要相機軌跡檔（*poses*.txt）")
+    stamps = [float(line.split()[0]) for line in Path(poses_path).read_text().splitlines() if line.strip() and not line.startswith("#")]
+    return map_up(SegmentReader(seg_dir), stamps, load_poses(poses_path)[:, :3, :3])
+
+
 def run(args) -> int:
     out = args.out or DATA / "build" / args.name
     try:
-        build(args.source, out, args.name, args.poses, args.tile, args.min_area, args.collision_faces)
+        up = _imu_up(args.imu, args.source, args.poses) if args.imu else None
+        build(args.source, out, args.name, args.poses, args.tile, args.min_area, args.collision_faces, up=up)
     except (OSError, ValueError) as e:
         print(f"建置失敗：{e}")
         return 2

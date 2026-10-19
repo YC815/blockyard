@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 現場一鍵啟動 RTAB-Map（start.command 會呼叫這支）。
+# 現場一鍵啟動 RTAB-Map（scripts/start.command 會呼叫這支）。
 # RTAB-Map 以 root 執行（macOS 開 Orbbec 要 root），HOME 指到 data/rtabmap_home：
 # 設定、暫存 db、存檔都留在專案裡，不動使用者原本的 RTAB-Map 設定。
 # 訊息裡變數後面緊接全形字（；：）一律寫成 ${名稱}：bash 3.2 在 UTF-8 環境會把全形字的位元組算進變數名稱，set -u 下直接 unbound variable 結束。

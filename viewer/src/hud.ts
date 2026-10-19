@@ -78,18 +78,3 @@ export class Hud {
     this.info.textContent = infoText(fps, s);
   }
 }
-
-export function renderSceneList(root: HTMLElement, names: string[]): void {
-  const list = document.createElement('div');
-  list.id = 'list';
-  const title = document.createElement('h2');
-  title.textContent = names.length ? '選擇場景' : '還沒有場景：先跑 scan build（輸出在 data/build/）';
-  list.append(title);
-  for (const n of names) {
-    const a = document.createElement('a');
-    a.href = `?scene=${encodeURIComponent(n)}`;
-    a.textContent = n;
-    list.append(a);
-  }
-  root.append(list);
-}

@@ -1,10 +1,12 @@
 import configparser
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from scan import rtab
@@ -81,6 +83,7 @@ def test_images_camera(tmp_path):
     assert cam["RGBDImages\\path_depth"] == str(d / "depth_sync")
     assert cam["RGBDImages\\scale"] == "1"  # scan convert 輸出的 depth 是 16-bit 毫米 PNG，不是 TUM 的 5000 = 1 公尺
     assert cam["Images\\filenames_as_stamps"] == "true"
+    assert cam["Images\\sync_stamps"] == "false"
     assert cam["calibrationName"] == str(d / "calibration.yaml")
 
 
@@ -158,7 +161,9 @@ def test_reprocess_command(tmp_path, monkeypatch):
     assert "-default" in cmd and "-odom" in cmd
     assert cmd.index("-default") < cmd.index("-odom")
     assert cmd[-2] == f"{a};{b}" and cmd[-1] == str(tmp_path / "m.db")
-    assert "--Rtabmap/CreateIntermediateNodes" in cmd
+    assert cmd[cmd.index("--Rtabmap/CreateIntermediateNodes") + 1] == "true"  # scan fuse 要每一幀的位姿
+    assert cmd[cmd.index("--Vis/MaxFeatures") + 1] == "2000"
+    assert cmd[cmd.index("--Odom/ResetCountdown") + 1] == "1"
     assert envs[0]["QT_QPA_PLATFORM"] == "offscreen"
 
 
@@ -170,6 +175,7 @@ def test_reprocess_merge_without_odom_keeps_input_params(tmp_path, monkeypatch):
     assert main(["rtab", "reprocess", str(a), str(b), "--out", str(tmp_path / "m.db")]) == 0
     cmd = calls[0]
     assert "-default" not in cmd and "-odom" not in cmd
+    assert cmd[cmd.index("--Rtabmap/CreateIntermediateNodes") + 1] == "true"
     assert cmd[-2] == f"{a};{b}" and cmd[-1] == str(tmp_path / "m.db")
 
 
@@ -191,11 +197,22 @@ def test_export_command(tmp_path, monkeypatch):
         assert flag in cmd
     assert cmd[cmd.index("--output") + 1] == "office"
     assert cmd[cmd.index("--output_dir") + 1] == str(tmp_path / "exp")
-    assert cmd[cmd.index("--max_polygons") + 1] == "1000000"
-    assert cmd[cmd.index("--texture_count") + 1] == "4"
+    assert cmd[cmd.index("--max_polygons") + 1] == "300000"
+    assert cmd[cmd.index("--texture_count") + 1] == "1"
     assert cmd[cmd.index("--texture_size") + 1] == "8192"
     assert cmd[cmd.index("--max_range") + 1] == "4.0"
+    assert "--decimation" not in cmd and "--poisson_depth" not in cmd
     assert envs[0]["QT_QPA_PLATFORM"] == "offscreen"
+
+
+def test_export_preview_flags(tmp_path, monkeypatch):
+    calls, _ = _capture(monkeypatch)
+    db = tmp_path / "office.db"
+    db.write_text("")
+    assert main(["rtab", "export", str(db), "--out", str(tmp_path / "exp"), "--decimation", "8", "--poisson-depth", "8"]) == 0
+    cmd = calls[0]
+    assert cmd[cmd.index("--decimation") + 1] == "8"
+    assert cmd[cmd.index("--poisson_depth") + 1] == "8"
 
 
 def test_export_defaults_to_data_export_folder(tmp_path, monkeypatch):
@@ -397,3 +414,60 @@ def test_shell_scripts_brace_variables_before_fullwidth_text():
         for n, line in enumerate(script.read_text().splitlines(), 1):
             if not line.lstrip().startswith("#"):
                 assert not unbraced.search(line), f"{script.name}:{n} 變數後面直接接全形字，要寫成 ${{名稱}}：{line.strip()}"
+
+
+def _rtab_db(path, nodes, links):
+    """最小的 RTAB-Map schema：nodes＝[(id, map_id, stamp[, weight])]，links＝[(from, to, type)]。weight 預設 0（關鍵幀）。"""
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE Node (id INTEGER, map_id INTEGER, stamp FLOAT, weight INTEGER DEFAULT 0)")
+    nodes = [tuple(n) + (0,) * (4 - len(n)) for n in nodes]
+    con.execute("CREATE TABLE Link (from_id INTEGER, to_id INTEGER, type INTEGER, information_matrix BLOB, transform BLOB, user_data BLOB)")
+    con.executemany("INSERT INTO Node VALUES (?, ?, ?, ?)", nodes)
+    con.executemany("INSERT INTO Link (from_id, to_id, type) VALUES (?, ?, ?)", links)
+    con.commit()
+    con.close()
+
+
+def test_disconnected_segments(tmp_path):
+    db = tmp_path / "m.db"
+    # map 0：0–2 秒；map 1：3–4 秒接回 map 0；map 2：5–7 秒沒接回；map 3：8 秒只接到 map 2
+    # 7.5 是 map 2 的中間幀（weight −1），不算進關鍵幀數
+    nodes = [(1, 0, 100), (2, 0, 101), (3, 0, 102), (4, 1, 103), (5, 1, 104), (6, 2, 105), (7, 2, 106), (8, 2, 107), (9, 3, 108), (10, 2, 106.5, -1)]
+    links = [(1, 2, 0), (2, 3, 0), (4, 5, 0), (5, 2, 1), (6, 7, 0), (7, 8, 0), (9, 7, 1)]
+    _rtab_db(db, nodes, links)
+    assert rtab.disconnected_segments(db) == [(5.0, 8.0, 4)]
+
+
+def test_add_gravity_links(tmp_path):
+    from types import SimpleNamespace
+
+    db = tmp_path / "m.db"
+    # 第 4 個是中間幀（weight −1），不加
+    _rtab_db(db, [(1, 0, 1.0), (2, 0, 2.0), (3, 0, 50.0), (4, 0, 1.5, -1)], [(1, 2, 0), (1, 1, rtab.GRAVITY_LINK)])
+    t = np.arange(0, 5, 0.005)
+    acc = np.column_stack([t * 1e6, t * 1e6, np.tile([0, -9.8, 0], (len(t), 1))])
+    seg = SimpleNamespace(imu=lambda kind: acc, calib=SimpleNamespace(accel_to_color=None))
+    assert rtab.add_gravity_links(db, seg) == 2  # 第 3 個節點附近沒有 IMU
+    con = sqlite3.connect(db)
+    rows = con.execute("SELECT from_id, to_id, information_matrix, transform FROM Link WHERE type = ?", (rtab.GRAVITY_LINK,)).fetchall()
+    assert [(a, b) for a, b, _, _ in rows] == [(1, 1), (2, 2)]  # 舊的那條被換掉
+    T = np.frombuffer(rows[0][3], np.float32).reshape(3, 4)
+    assert T[2, :3] == pytest.approx([0, 0, 1])  # 相機水平：世界 z 就是 base z
+    assert len(rows[0][2]) == 36 * 8
+    assert con.execute("SELECT COUNT(*) FROM Link WHERE type = 0").fetchone()[0] == 1
+
+
+def test_runs():
+    t = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    m = [0, 1, 1, 1, 1, 0, 1, 0, 1, 1]
+    assert rtab._runs(t, m, min_len_s=3) == [(1, 4)]
+    assert rtab._runs(t, m, min_len_s=1) == [(1, 4), (8, 9)]
+
+
+def test_export_uses_gravity_sigma(tmp_path, monkeypatch):
+    calls, _ = _capture(monkeypatch)
+    db = tmp_path / "office.db"
+    db.write_text("")
+    assert main(["rtab", "export", str(db), "--out", str(tmp_path / "exp")]) == 0
+    cmd = calls[0]
+    assert cmd[cmd.index("--Optimizer/GravitySigma") + 1] == str(rtab.GRAVITY_SIGMA)

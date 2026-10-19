@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # 下載沒有相機時的測試資料（TUM fr3/long_office_household，約 1.6 GB），
 # 並把 RTAB-Map 0.23.8（Apple Silicon、macOS Tahoe）裝到 /Applications。已經有的就跳過。
+#   bash scripts/fetch-deps.sh                  兩個都裝
+#   bash scripts/fetch-deps.sh --rtabmap-only   只裝 RTAB-Map（別台電腦幫忙算模型時用）
 set -euo pipefail
+RTABMAP_ONLY=0
+if [[ "${1:-}" == "--rtabmap-only" ]]; then RTABMAP_ONLY=1; fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TUM_DIR="$ROOT/data/datasets/tum"
@@ -12,7 +16,7 @@ DMG_URL="https://github.com/introlab/rtabmap/releases/download/0.23.8/RTABMap-0.
 
 mkdir -p "$TUM_DIR" "$DMG_DIR"
 
-if [[ ! -d "$TUM_DIR/$TUM_NAME" ]]; then
+if [[ $RTABMAP_ONLY -eq 0 && ! -d "$TUM_DIR/$TUM_NAME" ]]; then
   echo "下載 TUM 測試資料…"
   curl -fL --retry 3 -o "$TUM_DIR/$TUM_NAME.tgz" "https://cvg.cit.tum.de/rgbd/dataset/freiburg3/$TUM_NAME.tgz"
   tar -xzf "$TUM_DIR/$TUM_NAME.tgz" -C "$TUM_DIR"

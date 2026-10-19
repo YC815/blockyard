@@ -1,17 +1,23 @@
 import './style.css';
 import { Color, Euler, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
 import { PointerLockControls } from 'three/examples/jsm/controls/PointerLockControls.js';
-import { Hud, renderSceneList } from './hud';
+import { Hud } from './hud';
 import { Keys, readMove } from './input';
 import { loadScene } from './loader';
 import { floorBelow, IDLE, Player } from './player';
 import { Avatar, followCamera } from './view';
 
+/** 場景 ID → /scenes/ 後面的網址路徑 */
+function sceneBase(id: string): string {
+  return id.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+}
+
 async function main(): Promise<void> {
   const name = new URLSearchParams(location.search).get('scene');
   if (!name) {
-    const res = await fetch('/scenes/index.json');
-    renderSceneList(document.body, res.ok ? await res.json() : []);
+    // 沒帶 ?scene= 就是管理頁（專案、段、生成模型、合併、場景清單）
+    const { mountAdmin } = await import('./admin');
+    mountAdmin(document.body);
     return;
   }
   const hud = new Hud(document.getElementById('hud')!);
@@ -25,7 +31,8 @@ async function main(): Promise<void> {
   camera.rotation.order = 'YXZ';
 
   hud.status(`載入 ${name}…`);
-  const loaded = await loadScene(`/scenes/${encodeURIComponent(name)}`, (m) => hud.status(m));
+  // 場景 ID 是 data/projects/ 底下的相對路徑（學校/段/<段>/模型），每一段各自編碼、斜線照留
+  const loaded = await loadScene(`/scenes/${sceneBase(name)}`, (m) => hud.status(m));
   scene.add(loaded.render);
 
   const player = new Player(loaded.bvh);

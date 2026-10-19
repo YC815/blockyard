@@ -27,13 +27,32 @@ export function resolveScenePath(root: string, url: string): string | null {
   return full.startsWith(base + path.sep) ? full : null;
 }
 
-/** root 底下含 scene.json 的資料夾名稱。 */
-export function listScenes(root: string): string[] {
-  if (!existsSync(root)) return [];
-  return readdirSync(root, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && existsSync(path.join(root, d.name, 'scene.json')))
-    .map((d) => d.name)
-    .sort();
+/** 找場景時不進去的資料夾：原始錄影、中間檔、網格原檔、工作紀錄（裡面檔案很多，又不會有 scene.json） */
+const SKIP = new Set(['raw', 'work', 'export', '工作紀錄']);
+
+/**
+ * root 底下含 scene.json 的資料夾，回傳相對路徑（場景 ID），例如「學校/段/20261019-083015_跨域-01/模型」。
+ * 找到 scene.json 就不再往下；最多往下 4 層（data/projects/<專案>/段/<段>/模型），. 開頭的跳過。
+ */
+export function listScenes(root: string, depth = 4): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string, left: number) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return; // 不存在或剛好被刪掉
+    }
+    for (const d of entries) {
+      if (!d.isDirectory() || d.name.startsWith('.') || SKIP.has(d.name)) continue;
+      const full = path.join(dir, d.name);
+      const id = rel ? `${rel}/${d.name}` : d.name;
+      if (existsSync(path.join(full, 'scene.json'))) out.push(id);
+      else if (left > 1) walk(full, id, left - 1);
+    }
+  };
+  walk(root, '', depth);
+  return out.sort();
 }
 
 function fail(res: ServerResponse, status: 404 | 500): void {

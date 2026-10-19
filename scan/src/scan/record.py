@@ -30,6 +30,7 @@ def now_us() -> int:
 @dataclass
 class RecordConfig:
     out_root: Path
+    subdir: str = ""  # "raw"：專案結構，每段的錄影放在 <段資料夾>/raw/
     queue_frames: int = 300  # 30 fps 約 10 秒的緩衝
     writers: int = 3
 
@@ -121,7 +122,7 @@ class Recorder:
                 raise RuntimeError("已經在錄了")
             self.error = None  # 按空白鍵 = 看過了；問題還在的話，相機／寫檔執行緒會再報一次，_loop 就會再結束這一段
             meta = {"device": asdict(self.info), "settings": self.settings, "tool": TOOL_VERSION}
-            seg = SegmentWriter(self.cfg.out_root, name, self.calib, meta)
+            seg = SegmentWriter(self.cfg.out_root, name, self.calib, meta, subdir=self.cfg.subdir)
             seg.event(now_us(), "begin", name)  # 先寫完 begin 才公開這一段：中途失敗（磁碟滿了）時 Recorder 維持待機
             self._next_idx = 0
             self._seg_stats = {"frames": 0, "drops": 0}
@@ -311,7 +312,8 @@ def add_parser(sub) -> None:
     p.add_argument("--fake", type=Path, help="用 TUM 資料夾模擬相機")
     p.add_argument("--speed", type=float, default=1.0, help="假相機播放倍速")
     p.add_argument("--name", default="seg", help="段名，例如 2F-東側；第 n 段自動加 -01、-02")
-    p.add_argument("--out", type=Path, default=DATA / "raw", help="輸出資料夾（預設 data/raw）")
+    p.add_argument("--out", type=Path, default=DATA / "raw", help="輸出資料夾（預設 data/raw）；有 --project 時不用")
+    p.add_argument("--project", type=Path, help="專案資料夾（data/projects/<專案>）：錄進 <專案>/段/<時間>_<段名>/raw/")
     p.add_argument("--auto-start", action="store_true", help="一啟動就開始錄第一段")
     p.add_argument("--seconds", type=float, help="幾秒後自動結束")
     p.add_argument("--no-preview", action="store_true", help="不開預覽視窗")
@@ -331,6 +333,12 @@ def make_camera(args) -> Camera:
 
 
 def run(args) -> int:
+    subdir = ""
+    if args.project:
+        if not (args.project / "project.json").exists():
+            print(f"{args.project} 不是專案資料夾（沒有 project.json）：先在管理頁建立專案")
+            return 2
+        args.out, subdir = args.project / "段", "raw"
     try:
         args.out.mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -342,7 +350,7 @@ def run(args) -> int:
         print(f"相機開不起來：{e}")
         return 2
     health = Health()
-    rec = Recorder(cam, RecordConfig(args.out), health)
+    rec = Recorder(cam, RecordConfig(args.out, subdir), health)
     stop = threading.Event()
     old = {s: signal.signal(s, lambda *_: stop.set()) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     count = 0
