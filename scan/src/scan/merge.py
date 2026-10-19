@@ -138,6 +138,32 @@ def align(ref: list[Keyframe], other: list[Keyframe], progress=print) -> tuple[n
     return T, n
 
 
+def chain(names: list[str], kfs: list[list[Keyframe]], align_fn, progress=print) -> list[np.ndarray]:
+    """第一段是原點；其他段不管參數順序，每輪挑一段接得上「已接好的全部關鍵幀」的接進來（會把它的 T_wc 改成原點座標）。
+    回傳每段（參數順序）→ 原點的 4×4。某段接不上就先試下一段，全部都接不上才丟 ValueError。
+    錄影順序不一定等於拍到彼此的順序：自主教室 → 小舞台 頭尾沒拍到同一處，小舞台 → 走廊 → 自主教室 才接得上。"""
+    Ts: list[np.ndarray | None] = [np.eye(4)] + [None] * (len(kfs) - 1)
+    ref = list(kfs[0])
+    pending = list(range(1, len(kfs)))
+    while pending:
+        for i in pending:
+            try:
+                T, _ = align_fn(ref, kfs[i])
+            except ValueError:
+                progress(f"{names[i]} 這輪接不上，先試其他段")
+                continue
+            for k in kfs[i]:
+                k.T_wc = T @ k.T_wc
+            ref += kfs[i]
+            Ts[i] = T
+            pending.remove(i)
+            progress(f"{names[i]} 接上了")
+            break
+        else:
+            raise ValueError(f"{'、'.join(names[i] for i in pending)} 跟其他段找不到足夠一致的重疊：錄的時候要從別段拍過的地方開始或結束")
+    return Ts
+
+
 def level(poses: list[tuple[float, np.ndarray]], seg) -> list[tuple[float, np.ndarray]]:
     """用這段的 IMU 把地圖轉到 z 嚴格朝上（每段各自最佳化完不一定對準重力：跨域小空間差 13.9°）。"""
     from scan.fuse import R_BASE_OPTICAL
@@ -170,9 +196,8 @@ def run(args) -> int:
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     try:
-        ref_kfs: list[Keyframe] = []
-        all_frames, all_poses = [], []
-        for i, seg_dir in enumerate(args.segments):
+        names, segs_poses, segs_frames, segs_kfs = [], [], [], []
+        for seg_dir in args.segments:
             name = seg_dir.name
             db, raw = seg_dir / "map.db", seg_dir / "raw"
             if not db.exists() or not raw.exists():
@@ -182,15 +207,15 @@ def run(args) -> int:
             frames = match_frames([seg], poses)
             kfs = keyframes(frames)
             print(f"{name}：{len(frames)} 幀、{len(kfs)} 張關鍵幀", flush=True)
-            if i:
-                T, _ = align(ref_kfs, kfs, progress=lambda m: print(m, flush=True))
-                poses = [(st, T @ P) for st, P in poses]
-                frames = [(s, row, T @ P) for s, row, P in frames]
-                for k in kfs:
-                    k.T_wc = T @ k.T_wc
-            ref_kfs += kfs
-            all_frames += frames
-            all_poses += poses
+            names.append(name)
+            segs_poses.append(poses)
+            segs_frames.append(frames)
+            segs_kfs.append(kfs)
+        Ts = chain(names, segs_kfs, lambda ref, kfs: align(ref, kfs, progress=lambda m: print(m, flush=True)))
+        all_frames, all_poses = [], []
+        for T, poses, frames in zip(Ts, segs_poses, segs_frames):  # 照參數順序寫出，跟以前一樣
+            all_poses += [(st, T @ P) for st, P in poses]
+            all_frames += [(s, row, T @ P) for s, row, P in frames]
         fuse(all_frames, tmp, args.name, FULL, progress=lambda m: print(m, flush=True))
         write_base_poses(tmp / f"{args.name}_poses.txt", all_poses)
         if out.exists():

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from scan.merge import MIN_VOTES, Keyframe, _yaw_tilt, relative_pose, vote
+from scan.merge import MIN_VOTES, Keyframe, _yaw_tilt, chain, relative_pose, vote
 
 K = np.array([[300.0, 0, 320], [0, 300.0, 180], [0, 0, 1]])
 
@@ -66,3 +66,31 @@ def test_relative_pose_without_depth_returns_none():
     b = _kf(np.eye(4), pts, rng, False)
     b.desc = a.desc.copy()
     assert relative_pose(a, b) is None
+
+
+def _fake_seg(tag):
+    return [Keyframe(K, np.eye(4), np.zeros((0, 2)), np.zeros((0, 32), np.uint8), np.array([[tag, 0.0, 0.0]]))]
+
+
+def test_chain_does_not_depend_on_argument_order():
+    # A 跟 C 有重疊、C 跟 B 有重疊，A 跟 B 沒有：參數 A、B、C 也要接得起來
+    overlap = {("A", "C"): _T(90, (1, 0, 0)), ("C", "B"): _T(0, (0, 2, 0))}
+    tag = {0.0: "A", 1.0: "B", 2.0: "C"}
+
+    def align_fn(ref, kfs):
+        have = {tag[k.xyz[0, 0]] for k in ref}
+        new = tag[kfs[0].xyz[0, 0]]
+        for (a, b), T in overlap.items():
+            if b == new and a in have:
+                return T, 5
+        raise ValueError("沒重疊")
+
+    Ts = chain(["A", "B", "C"], [_fake_seg(0.0), _fake_seg(1.0), _fake_seg(2.0)], align_fn, progress=lambda m: None)
+    assert Ts[0] == pytest.approx(np.eye(4))
+    assert Ts[2] == pytest.approx(overlap[("A", "C")])
+    assert Ts[1] == pytest.approx(overlap[("C", "B")])  # 假的 align 直接回傳 B→參考座標
+
+
+def test_chain_reports_segments_that_never_connect():
+    with pytest.raises(ValueError, match="B"):
+        chain(["A", "B"], [_fake_seg(0.0), _fake_seg(1.0)], lambda ref, kfs: (_ for _ in ()).throw(ValueError("x")), progress=lambda m: None)
