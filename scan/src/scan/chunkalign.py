@@ -75,6 +75,26 @@ def _icp(src, ref):
     return r.transformation, r.fitness, r.inlier_rmse
 
 
+def residuals(db: Path, raw: Path, progress=print) -> list[tuple[float, float, float, float]]:
+    """只檢查不改：用目前的位姿，每塊對齊到前面的聯集，回傳 [(開始秒, 位移公尺, 轉角度, 重疊)]。整段一致時位移都很小。"""
+    (seg,) = open_segs([raw])
+    frames = match_frames([seg], camera_poses(db))
+    out = []
+    ref = None
+    for ci, (idx, pc) in enumerate(_chunk_clouds(seg, frames, progress)):
+        if pc is None:
+            continue
+        if ref is not None:
+            T, fit, rmse = _icp(pc, ref)
+            turn = np.degrees(np.arccos(np.clip((np.trace(T[:3, :3]) - 1) / 2, -1, 1)))
+            out.append((ci * CHUNK_S, float(np.linalg.norm(T[:3, 3])), float(turn), float(fit)))
+            ref += pc
+            ref = ref.voxel_down_sample(VOXEL)
+        else:
+            ref = pc
+    return out
+
+
 def add_icp_loops(db: Path, raw: Path, progress=print) -> int:
     """回傳補了幾條（一條算一對）。先刪掉上次自己加的，再用最佳化後的位姿重算：第一塊當參考，之後每塊對齊到前面所有塊（已修正的）的聯集。"""
     import open3d as o3d

@@ -36,7 +36,7 @@ async function main(): Promise<void> {
   scene.add(loaded.render);
   if (loaded.info.shading === 'lit') {
     // 遊戲版沒有烘進去的光影：天光＋地面反光打底，吊燈位置放點光源
-    scene.add(new HemisphereLight(0xffffff, 0x8a7a66, 1.6));
+    scene.add(new HemisphereLight(0xffffff, 0x8a7a66, 1.0));
     for (const p of loaded.info.lights ?? []) {
       const l = new PointLight(0xfff2e0, 4, 7, 1.5);
       l.position.set(...p);

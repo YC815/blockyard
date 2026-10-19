@@ -18,15 +18,15 @@ def _project(K, T_wc, P):
     return u, v, z
 
 
-def horizontal_patch(frames, center_xz, y: float, size: float, yaw_deg: float, px: int = 512, max_dist: float = 2.6, top: int = 40):
-    """y 高度的水平面上，以 center_xz 為中心、邊長 size 公尺、跟房間主方向對齊的正方形，正射截成 px×px 的照片（BGR）。
-    挑：整塊都在畫面內、距離 max_dist 內、越接近正上方往下看越好、越清楚越好。回傳 (影像, 分數)；找不到回 (None, 0)。"""
-    c, s = np.cos(np.radians(yaw_deg)), np.sin(np.radians(yaw_deg))
+def plane_patch(frames, center, e1, e2, size: float, px: int = 512, max_dist: float = 2.6, top: int = 40):
+    """平面上以 center 為中心、沿 e1（影像右）、e2（影像下）各 size 公尺的正方形，正射截成 px×px（BGR）。
+    平面的正面是 e1 × e2 的反方向（相機要從那一側看）。挑：整塊在畫面內、距離 max_dist 內、九個點深度吻合（沒被擋住）、
+    越正對越好、越清楚越好。回傳 (影像, 分數)；找不到回 (None, 0)。"""
+    e1, e2 = np.asarray(e1, float), np.asarray(e2, float)
     g = (np.arange(px) + 0.5) / px * size - size / 2
     gu, gv = np.meshgrid(g, g)
-    X = center_xz[0] + c * gu - s * gv
-    Z = center_xz[1] + s * gu + c * gv
-    P = np.stack([X, np.full_like(X, y), Z], -1)
+    P = np.asarray(center, float) + gu[..., None] * e1 + gv[..., None] * e2
+    face = -np.cross(e1, e2)  # 朝相機那一側
     corners = P[[0, 0, -1, -1], [0, -1, 0, -1]]
     cands = []
     for i, (seg, row, T) in enumerate(frames):
@@ -36,30 +36,36 @@ def horizontal_patch(frames, center_xz, y: float, size: float, yaw_deg: float, p
         if (z <= 0.3).any() or (z > max_dist).any() or (u < 5).any() or (u > W - 5).any() or (v < 5).any() or (v > H - 5).any():
             continue
         look = T[:3, :3] @ np.array([0, 0, 1.0])
-        cands.append((-look[1], i))  # 往下看的程度（1＝正下方）
+        frontal = float(-look @ face)
+        if frontal > 0.3:
+            cands.append((frontal, i))
     if not cands:
         return None, 0.0
     best, best_score = None, 0.0
     check = P[[0, 0, 0, px // 2, px // 2, px // 2, -1, -1, -1], [0, px // 2, -1, 0, px // 2, -1, 0, px // 2, -1]]  # 九個點
-    for down, i in sorted(cands, reverse=True)[:top]:
+    for frontal, i in sorted(cands, reverse=True)[:top]:
         seg, row, T = frames[i]
         # 遮擋檢查：九個點在深度圖上量到的距離要跟平面的距離一致，前面沒有東西擋著
-        Ks = seg.small.matrix()
-        u, v, z = _project(Ks, T, check)
+        u, v, z = _project(seg.small.matrix(), T, check)
         depth = seg.aligner(seg.reader.depth(row.idx)) / 1000.0
         dh, dw = depth.shape
-        ui, vi = np.clip(u.astype(int), 0, dw - 1), np.clip(v.astype(int), 0, dh - 1)
-        d = depth[vi, ui]
+        d = depth[np.clip(v.astype(int), 0, dh - 1), np.clip(u.astype(int), 0, dw - 1)]
         if not np.all((d > 0) & (np.abs(d - z) < 0.05 + 0.02 * z)):
             continue
         img = undistort(seg.reader.color(row.idx), seg.maps)
         sharp = cv2.Laplacian(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
-        score = down * np.sqrt(sharp)
+        score = frontal * np.sqrt(sharp)
         if score > best_score:
             u, v, _ = _project(seg.color.matrix(), T, P)
             best = cv2.remap(img, u.astype(np.float32), v.astype(np.float32), cv2.INTER_LINEAR)
             best_score = score
     return best, best_score
+
+
+def horizontal_patch(frames, center_xz, y: float, size: float, yaw_deg: float, **kw):
+    """y 高度的水平面（從上往下看），跟房間主方向對齊的正方形。見 plane_patch。"""
+    c, s = np.cos(np.radians(yaw_deg)), np.sin(np.radians(yaw_deg))
+    return plane_patch(frames, [center_xz[0], y, center_xz[1]], [c, 0, s], [-s, 0, c], size, **kw)
 
 
 def tileable(img: np.ndarray) -> np.ndarray:
@@ -74,8 +80,9 @@ def tileable(img: np.ndarray) -> np.ndarray:
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
-def median_color(frames, points: np.ndarray, max_dist: float = 3.0, step: int = 5) -> np.ndarray:
-    """世界座標的幾個點，在看得到它們的照片裡取顏色，回傳中位數（RGB 0–1，sRGB）。不做遮擋檢查，靠中位數去掉被擋住的。"""
+def median_color(frames, points: np.ndarray, max_dist: float = 3.0, step: int = 5, q: float = 50) -> np.ndarray:
+    """世界座標的幾個點，在看得到它們的照片裡取顏色，回傳 q 百分位（RGB 0–1，sRGB；亮度排序，取那個顏色）。
+    不做遮擋檢查，靠百分位去掉被擋住的。布料常在陰影裡，取 70 比較接近底色（網頁會自己打光）。"""
     cols = []
     for seg, row, T in frames[::step]:
         K = seg.color.matrix()
@@ -87,7 +94,12 @@ def median_color(frames, points: np.ndarray, max_dist: float = 3.0, step: int = 
         cols += [img[int(vv), int(uu)] for uu, vv in zip(u[ok], v[ok])]
     if not cols:
         return np.array([0.7, 0.7, 0.7])
-    return np.median(np.array(cols, float), 0)[::-1] / 255
+    cols = np.array(cols, float)
+    lum = cols @ [0.114, 0.587, 0.299]  # BGR
+    order = np.argsort(lum)
+    k = order[min(int(len(order) * q / 100), len(order) - 1)]
+    near = order[max(0, int(len(order) * q / 100) - len(order) // 20): int(len(order) * q / 100) + len(order) // 20 + 1]  # 那個亮度附近 ±5% 取平均，少一點雜訊
+    return cols[near].mean(0)[::-1] / 255 if len(near) else cols[k][::-1] / 255
 
 
 def srgb_to_linear(c):

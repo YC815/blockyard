@@ -15,7 +15,7 @@ import trimesh
 
 from scan.game import furniture as F
 from scan.game.layout import Layout, measure, to_room, to_world
-from scan.game.materials import horizontal_patch, median_color, srgb_to_linear, tileable
+from scan.game.materials import horizontal_patch, median_color, plane_patch, srgb_to_linear, tileable
 from scan.game.mesh import Mat, Parts, slab, walls
 
 KINDS = {"DiningTable": F.DiningTable, "ShellChair": F.ShellChair, "BarTable": F.BarTable, "Carrel": F.Carrel, "BarStool": F.BarStool,
@@ -89,13 +89,114 @@ def fit_items(L: Layout, spec: dict, scan_pts, progress=print) -> dict:
         errs.append(after)
     # 推測的家具擬合後還差很遠：掃描裡那裡沒有東西，拿掉
     gone = [it for it in spec["items"] if it.get("sure") is False and it.get("fit", {}).get("presence_cm", 0) > ABSENT_CM]
-    spec["removed"] = gone
+    spec["removed"] = spec.get("removed", []) + gone
     spec["items"] = [it for it in spec["items"] if it not in gone]
     progress(f"擬合：{len(errs)} 件，表面離掃描點的中位距離 {np.nanmedian(errs) * 100:.1f} cm；推測的有 {len(gone)} 件掃描裡沒有，拿掉")
     return spec
 
 
-def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floor_nrm, progress=print) -> dict[str, Mat]:
+SEAT_BANDS = {"stool": (0.62, 0.80), "chair": (0.42, 0.52)}  # 座面高度（離地公尺）
+DESKS = {"table", "island", "carrel", "bar_table"}
+
+
+def add_seats(L: Layout, spec: dict, scan_pts, scan_nrm, progress=print) -> dict:
+    """掃描裡座面高度的小水平面（≤ 60 cm、不在已擺的家具範圍內）自動加成椅子（推測，之後擬合驗證），面向最近的桌子。"""
+    from shapely.geometry import MultiPoint, Point
+    from shapely.ops import unary_union
+
+    from scan.game.detect import blobs
+
+    spec = json.loads(json.dumps(spec))
+    hulls = {id(it): MultiPoint(np.vstack([m.vertices[:, [0, 2]] for _, m in parts])).convex_hull.buffer(0.05)
+             for it, parts in build_furniture(L, spec) if spec["types"][it["type"]]["kind"] != "Pendant"}
+    desks = [it for it in spec["items"] if it["type"] in DESKS]
+    added = 0
+    # 只排除同高度會撞到的：高腳椅塞在自習桌下面（座面在桌子範圍裡），所以找高腳椅時不排除自習桌
+    blocks = {"stool": {"stool", "chair", "table"}, "chair": {"stool", "chair", "bench"}}
+    for t, (lo, hi) in SEAT_BANDS.items():
+        if t not in spec["types"]:
+            continue
+        taken = unary_union([hulls[id(it)] for it in spec["items"] if id(it) in hulls and it["type"] in blocks[t]])
+        for b in blobs(scan_pts, scan_nrm, L.floor_y, L.yaw_deg, lo, hi, min_area=0.03, close_px=3):
+            if b.size[0] > 0.6 or b.area > 0.3 or taken.contains(Point(*b.center)):
+                continue
+            u, v = to_room(b.center, L.yaw_deg)
+            if any(np.hypot(u - q["u"], v - q["v"]) < 0.3 for q in spec.get("not_seats", [])):  # 清單標明不是椅子的（垃圾桶等）
+                continue
+            d = min(desks, key=lambda it: np.hypot(it["u"] - u, it["v"] - v)) if desks else None
+            # 面向最近的桌子：家具本地 +z 是正面，room 方向 (−sin θ, cos θ)
+            rot = float(np.degrees(np.arctan2(-(d["u"] - u), d["v"] - v))) if d else 0.0
+            spec["items"].append({"type": t, "u": round(float(u), 3), "v": round(float(v), 3), "rot": round(rot, 1), "sure": False,
+                                  "from": f"自動：掃描 {lo}–{hi} m 的小水平面 {b.size[0]:.2f}×{b.size[1]:.2f}"})
+            taken = taken.union(Point(*b.center).buffer(0.3))
+            added += 1
+    progress(f"從掃描補了 {added} 張椅子（推測，擬合驗證）")
+    return spec
+
+
+SCAN_COLOR_M = 0.04  # 遊戲版表面這麼近的掃描三角形，取它的顏色
+
+
+def scan_color_lookup(scan: trimesh.Trimesh):
+    """掃描網格（貼圖）→ (三角形中心的 KD 樹, 每個三角形的 sRGB 顏色 0–1)。"""
+    from scipy.spatial import cKDTree
+
+    vc = np.asarray(scan.visual.to_color().vertex_colors, float)[:, :3] / 255
+    return cKDTree(scan.triangles_center), vc[scan.faces].mean(1)
+
+
+def scan_color(meshes, lookup, n: int = 2000):
+    """遊戲版某個材質的所有表面取樣，附近（SCAN_COLOR_M 內）掃描三角形顏色的中位數（sRGB）；附近沒有掃描回 None。"""
+    tree, cols = lookup
+    m = trimesh.util.concatenate(meshes)
+    pts = trimesh.sample.sample_surface_even(m, n, seed=0)[0]
+    d, j = tree.query(pts)
+    near = d < SCAN_COLOR_M
+    return np.median(cols[j[near]], 0) if near.sum() > 50 else None
+
+
+def wall_points(L: Layout) -> list:
+    """輪廓每段中點往內 5 cm、離地 1.6 m（取牆的顏色用）。"""
+    out = []
+    n = len(L.outline)
+    for i in range(n):
+        a, b = L.outline[i], L.outline[(i + 1) % n]
+        mid = (a + b) / 2
+        inward = np.mean(L.outline, 0) - mid
+        p = mid + inward / np.linalg.norm(inward) * 0.05
+        out.append([p[0], L.floor_y + 1.6, p[1]])
+    return out
+
+
+WALL_TEX_H = 1.4  # 牆面材質取離地這個高度（高過長椅椅背）
+WALL_TEX_M = 0.8
+
+
+def wall_texture(L: Layout, frames, tex_dir: Path, progress=print):
+    """從最長的牆段開始，在牆面中段正射截一塊壁紙做成可平鋪貼圖；截不到回 None。"""
+    from shapely.geometry import Point, Polygon
+
+    room = Polygon(L.outline)
+    n = len(L.outline)
+    segs = sorted(((L.outline[i], L.outline[(i + 1) % n]) for i in range(n)), key=lambda ab: -np.linalg.norm(ab[1] - ab[0]))
+    for a, b in segs[:6]:
+        d = (b - a) / np.linalg.norm(b - a)
+        e1, e2 = np.array([d[0], 0, d[1]]), np.array([0, -1.0, 0])
+        face = -np.cross(e1, e2)
+        mid = (a + b) / 2
+        if not room.contains(Point(*(mid + face[[0, 2]] * 0.05))):  # 正面要朝房間裡
+            e1 = -e1
+        img, score = plane_patch(frames, [mid[0], L.floor_y + WALL_TEX_H, mid[1]], e1, e2, WALL_TEX_M)
+        if img is not None:
+            p = tex_dir / "wall.jpg"
+            cv2.imwrite(str(p), tileable(img), [cv2.IMWRITE_JPEG_QUALITY, 90])
+            progress(f"材質 wall：從照片截 {WALL_TEX_M} m 見方的牆面（分數 {score:.0f}）")
+            return Mat((1.0, 1.0, 1.0), texture=p, tile=WALL_TEX_M)
+    progress("材質 wall：找不到合適的照片，用顏色")
+    return None
+
+
+def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floor_nrm, parts: Parts, lookup, progress=print) -> dict[str, Mat]:
     tex_dir.mkdir(parents=True, exist_ok=True)
     mats = {"black_metal": Mat((0.02, 0.02, 0.02), roughness=0.45, metallic=0.7), "gold": Mat((0.75, 0.55, 0.2), roughness=0.3, metallic=1.0),
             "lamp_glow": Mat((1.0, 1.0, 1.0), emissive=(1.0, 0.95, 0.85))}
@@ -130,33 +231,21 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
     th = spec["types"]["table"]["height"]
     mats["wood"] = patch("wood", item_world(L, t0)[:2], L.floor_y + th, 0.5, 0.5) or Mat((0.72, 0.56, 0.38))
 
-    def color(name, pts, fallback):
-        if not len(pts):
-            return Mat(fallback)
-        c = srgb_to_linear(median_color(frames, np.asarray(pts)))
-        progress(f"材質 {name}：照片中位色 {np.round(c, 3).tolist()}（線性）")
-        return Mat(tuple(c))
-
-    def seat_pts(t, h):
-        return [[x, L.floor_y + h, z] for x, z, _ in (item_world(L, it) for it in items(t))]
-
-    mats["fabric_green"] = color("fabric_green", seat_pts("chair", 0.47), (0.45, 0.52, 0.5))
-    mats["leather_tan"] = color("leather_tan", seat_pts("stool", spec["types"]["stool"].get("seat_h", 0.72) + 0.01), (0.45, 0.35, 0.25))
-    mats["fabric_light"] = color("fabric_light", seat_pts("bench", spec["types"]["bench"].get("seat_h", 0.47) + 0.01), (0.75, 0.78, 0.74))
-    # 牆：輪廓每段中點往內 5 cm、離地 1.6 m
-    wall_pts = []
-    n = len(L.outline)
-    for i in range(n):
-        a, b = L.outline[i], L.outline[(i + 1) % n]
-        mid = (a + b) / 2
-        inward = np.mean(L.outline, 0) - mid
-        p = mid + inward / np.linalg.norm(inward) * 0.05
-        wall_pts.append([p[0], L.floor_y + 1.6, p[1]])
-    mats["wall"] = color("wall", wall_pts, (0.6, 0.58, 0.58))
-    # 天花板：照片裡多半是背光、又常是燈，取色不準；用看照片定的顏色（降板白、挑高深藍灰），之後再換成取色
-    mats["ceiling0"] = Mat(tuple(srgb_to_linear([0.86, 0.86, 0.84])))
-    for k in range(1, len(L.ceilings)):
-        mats[f"ceiling{k}"] = Mat(tuple(srgb_to_linear([0.16, 0.22, 0.26])))
+    # 布料、皮革、長椅、牆、天花板：遊戲版表面附近的掃描顏色（掃描貼圖已處理遮擋，比直接拿照片取色穩；
+    # 牆用照片正射截圖會截到長椅軟墊，先用單色）
+    fallback = {"fabric_green": (0.6, 0.65, 0.63), "leather_tan": (0.5, 0.42, 0.33), "fabric_light": (0.78, 0.8, 0.76), "wall": (0.6, 0.58, 0.58),
+                "ceiling0": (0.86, 0.86, 0.84), "ceiling1": (0.16, 0.22, 0.26)}
+    picked = spec.get("colors", {})  # 清單裡看照片定的顏色優先（掃描與照片自動取色都會被陰影、背光帶偏）
+    for name, fb in fallback.items():
+        if name not in parts.meshes:
+            continue
+        if name in picked:
+            mats[name] = Mat(tuple(srgb_to_linear(picked[name]["srgb"])))
+            progress(f"材質 {name}：清單指定 {picked[name]['srgb']}（{picked[name].get('from', '')}）")
+            continue
+        c = scan_color(parts.meshes[name], lookup)
+        progress(f"材質 {name}：" + (f"掃描色 {np.round(c, 2).tolist()}（sRGB）" if c is not None else "附近沒有掃描，用預設色"))
+        mats[name] = Mat(tuple(srgb_to_linear(c if c is not None else fb)))
     return mats
 
 
@@ -173,9 +262,9 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     progress(f"地板 y={L.floor_y:.3f}、主方向 {L.yaw_deg:.1f}°、牆 {len(L.outline)} 段、天花板 {[round(h, 2) for _, h in L.ceilings]} m")
     frames = world_frames(seg_dir)
     out.mkdir(parents=True, exist_ok=True)
-    mats = make_materials(L, spec, frames, out / "textures", spts, snrm, progress)
 
     spec = fit_items(L, spec, spts, progress)
+    spec = fit_items(L, add_seats(L, spec, spts, snrm, progress), spts, progress)
     (out.parent / "instances.fit.json").write_text(json.dumps(spec, ensure_ascii=False, indent=1))
 
     P = Parts()
@@ -192,6 +281,7 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     for it, parts in build_furniture(L, spec):
         for mat, m in parts:
             P.add(mat, m)
+    mats = make_materials(L, spec, frames, out / "textures", spts, snrm, P, scan_color_lookup(scan), progress)
     sc = P.scene(mats)
     sc.export(out / "scene.glb")
     col = P.collision()
