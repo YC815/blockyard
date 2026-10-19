@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from scipy.ndimage import median_filter
 
-from scan.imu import gravity_errors, gravity_rotation, optical_to_base, ups_optical_any
+from scan.imu import gravity_errors, gravity_rotation, gyro_rotation, optical_to_base, ups_optical_any
 from scan.meshio import load_poses
 from scan.paths import DATA, REPO
 from scan.rawfmt import SegmentReader
@@ -187,10 +187,177 @@ def add_gravity_links(db: Path, segs) -> int:
                 (nid, nid, GRAVITY_LINK, info, T.tobytes()),
             )
             n += 1
+        _level_odom(con, nodes, ups)
         con.commit()
         return n
     finally:
         con.close()
+
+
+LEVEL_KEYFRAMES = 10  # 用最前面幾個關鍵幀的 IMU 上方（中位數）決定 odometry 座標要轉多少
+
+
+def _level_odom(con, nodes, ups) -> None:
+    """odometry 座標是第一幀相機的機體座標，相機一開始俯仰多少，整張地圖就歪多少。最佳化時第一個節點固定不動，
+    重力連線只能把後面扭過去：走廊開頭往下俯 42°，有 25% 的位姿被扭成上下顛倒；先整張轉正後偏差中位 1.4°、沒有超過 10° 的。
+    所以先把所有 Node.pose（最佳化的起點）整張剛體轉到 z 朝上。已經轉正的算出來是單位矩陣。"""
+    from scipy.spatial.transform import Rotation
+
+    pose = dict(con.execute("SELECT id, pose FROM Node WHERE pose IS NOT NULL"))
+    first = [(nid, up) for (nid, _), up in zip(nodes, ups) if not np.isnan(up[0]) and nid in pose][:LEVEL_KEYFRAMES]
+    if not first:
+        return
+    U = np.array([np.frombuffer(pose[nid], np.float32).reshape(3, 4)[:, :3].astype(np.float64) @ up for nid, up in first])
+    up_odom = np.median(U, 0)
+    G, _ = Rotation.align_vectors([[0, 0, 1.0]], [up_odom / np.linalg.norm(up_odom)])
+    G = G.as_matrix()
+    if np.allclose(G, np.eye(3), atol=1e-4):
+        return
+    upd = []
+    for nid, blob in pose.items():
+        P = np.frombuffer(blob, np.float32).reshape(3, 4).astype(np.float64)
+        upd.append((np.hstack([G @ P[:, :3], G @ P[:, 3:]]).astype(np.float32).tobytes(), nid))
+    con.executemany("UPDATE Node SET pose = ? WHERE id = ?", upd)
+
+
+# 跟丟超過這麼久不補：平移只能當 0，久了位置會偏（走廊、自主教室實測：1 秒中位偏 24 cm、2 秒 40 cm），
+# 接上後由 add_more_loops 在斷點兩側找閉環拉正。走廊第 546 秒跟丟 1.0 秒，上限 1 秒時後面 9 分鐘全丟
+BRIDGE_MAX_S = 2.0
+BRIDGE_SPEED = 0.5  # 公尺／秒：平移當 0 的誤差，用手持走路的速度估
+BRIDGE_ROT_SIGMA = 0.02  # 弧度：陀螺儀積分和 odometry 的轉動差，自主教室實測 0.5 秒內中位 0.5°、最大 1.2°
+
+
+def _info(sigma_t: float, sigma_r: float) -> bytes:
+    return np.diag([sigma_t**-2] * 3 + [sigma_r**-2] * 3).astype(np.float64).tobytes()
+
+
+def _gyro_any(segs, gyros, t0: float, t1: float):
+    for seg, g in zip(segs, gyros):
+        R = gyro_rotation(seg, t0, t1, g)
+        if R is not None:
+            return R
+    return None
+
+
+def bridge_resets(db: Path, segs) -> int:
+    """odometry 跟丟時（Odom/ResetCountdown 1）下一幀另開一段地圖，RTAB-Map 把位姿原樣接下去卻不連線，
+    沒有跨段閉環就整段進不了模型（自主教室：第 19 秒一幀沒對上，後面 6 分鐘全丟）。
+    這裡把跟丟前最後一幀和跟丟的幀逐一連起來（neighbor 連線，兩個方向都存，同 RTAB-Map）：轉動用陀螺儀積分、平移當 0。
+    連續跟丟超過 BRIDGE_MAX_S 不補，交給閉環。已經有連線的不重複加。回傳補了幾條（一條算一對）。"""
+    con = sqlite3.connect(db)
+    try:
+        nodes = con.execute("SELECT id, map_id, stamp FROM Node ORDER BY id").fetchall()
+        linked = {(a, b) for a, b in con.execute("SELECT from_id, to_id FROM Link")}
+        gyros = [s.imu("gyro") for s in segs]
+        n, i = 0, 1
+        while i < len(nodes):
+            if nodes[i][1] == nodes[i - 1][1]:
+                i += 1
+                continue
+            j = i  # 跟丟的幀各自是新地圖的第一個節點：i..j 連續換地圖
+            while j + 1 < len(nodes) and nodes[j + 1][1] != nodes[j][1]:
+                j += 1
+            if nodes[j][2] - nodes[i - 1][2] <= BRIDGE_MAX_S:
+                for k in range(i, j + 1):
+                    (a, _, ta), (b, _, tb) = nodes[k - 1], nodes[k]
+                    if (a, b) in linked:
+                        continue
+                    R = _gyro_any(segs, gyros, ta, tb)
+                    sr = BRIDGE_ROT_SIGMA
+                    if R is None:  # 沒有陀螺儀（TUM 假相機）：轉動也當 0
+                        R, sr = np.eye(3), max(BRIDGE_ROT_SIGMA, tb - ta)
+                    info = _info(max(0.02, BRIDGE_SPEED * (tb - ta)), sr)
+                    for f, t, Rt in ((a, b, R), (b, a, R.T)):
+                        T = np.hstack([Rt, np.zeros((3, 1))]).astype(np.float32)
+                        con.execute(
+                            "INSERT INTO Link (from_id, to_id, type, information_matrix, transform) VALUES (?, ?, 0, ?, ?)",
+                            (f, t, info, T.tobytes()),
+                        )
+                    n += 1
+            i = j + 1
+        _rechain(con)
+        con.commit()
+        return n
+    finally:
+        con.close()
+
+
+def _rechain(con) -> None:
+    """跟丟另開的地圖，odometry 位姿（Node.pose，最佳化的初始值）是從上一幀原樣接下去的，沒有跟丟那段的轉動。
+    只補連線不改初始值，走廊（160 段、轉動累積上百度）會被最佳化卡在「整段上下顛倒」的解：重力約束在剛好 180° 時沒有拉力。
+    這裡沿 id 順序，每遇到有連線的換地圖，就把後面那張地圖整張剛體搬到「前一幀 × 連線」的位置。已經對好的算出來是單位矩陣。"""
+    rows = con.execute("SELECT id, map_id, pose FROM Node ORDER BY id").fetchall()
+    links = {(a, b): T for a, b, T in con.execute("SELECT from_id, to_id, transform FROM Link WHERE type = 0")}
+
+    def mat(blob):
+        return np.vstack([np.frombuffer(blob, np.float32).reshape(3, 4).astype(np.float64), [0, 0, 0, 1]])
+
+    C = np.eye(4)
+    prev = None  # (id, 搬過的位姿, map_id)
+    updates = []
+    for nid, m, blob in rows:
+        if blob is None:
+            continue
+        P = mat(blob)
+        if prev is not None and m != prev[2]:
+            T = links.get((prev[0], nid))
+            C = prev[1] @ mat(T) @ np.linalg.inv(P) if T is not None else np.eye(4)
+        Q = C @ P
+        if not np.allclose(C, np.eye(4), atol=1e-6):
+            updates.append((Q[:3].astype(np.float32).tobytes(), nid))
+        prev = (nid, Q, m)
+    con.executemany("UPDATE Node SET pose = ? WHERE id = ?", updates)
+
+
+# rtabmap-detectMoreLoopClosures：在優化後的地圖上，找位置相近但時間相隔很遠的關鍵幀補閉環。
+# 自主教室（6 分鐘、在小教室裡來回）重算軌跡只找到 17 個閉環，地板 4 分鐘往上飄 25 cm、14.7% 的地板格有兩層；
+# 預設半徑 1 m、30° 只多找到 47 個、全在前 3 分鐘，沒改善；2 m、60°、5 輪找到 112 個（最遠隔 210 秒），兩層降到 1.9%。
+MORE_LOOPS_ARGS = ("-r", "2", "-a", "60", "-i", "5")
+LOOP_TYPES = (1, 2, 4)  # 全域、近距離、使用者（detectMoreLoopClosures 加的是 4）
+
+
+def add_more_loops(db: Path) -> int:
+    """跑 rtabmap-detectMoreLoopClosures，把新找到的閉環連線複製回 db。回傳補了幾個（一個算一對）。
+    在副本上跑：它存檔時會因為重建字典撞 Word.id 而以 FATAL 結束（連線已經寫進去），不能讓原檔經過這一步。"""
+    db = Path(db)
+    with tempfile.TemporaryDirectory(dir=db.parent) as d:
+        tmp = Path(d) / "loops.db"
+        shutil.copyfile(db, tmp)
+        tool = find_tool("rtabmap-detectMoreLoopClosures")
+        cmd = [str(c) for c in (tool, *MORE_LOOPS_ARGS, tmp)]
+        print("$ " + " ".join(cmd), flush=True)
+        subprocess.run(cmd, env=tool_env(tool), capture_output=True)  # 結束碼不可信，見上面；看實際多了哪些連線
+        src = sqlite3.connect(f"file:{tmp}?mode=ro", uri=True)
+        try:
+            rows = src.execute(
+                f"SELECT from_id, to_id, type, information_matrix, transform, user_data FROM Link WHERE type IN {LOOP_TYPES}"
+            ).fetchall()
+        finally:
+            src.close()
+    con = sqlite3.connect(db)
+    try:
+        have = {(a, b) for a, b in con.execute("SELECT from_id, to_id FROM Link")}
+        new = [r for r in rows if (r[0], r[1]) not in have]
+        con.executemany("INSERT INTO Link (from_id, to_id, type, information_matrix, transform, user_data) VALUES (?, ?, ?, ?, ?, ?)", new)
+        con.commit()
+        return len({tuple(sorted(r[:2])) for r in new})
+    finally:
+        con.close()
+
+
+def run_loops(args) -> int:
+    if not args.db.exists():
+        raise SystemExit(f"找不到 {args.db}")
+    print(f"多補了 {add_more_loops(args.db)} 個閉環")
+    return 0
+
+
+def run_bridge(args) -> int:
+    if not args.db.exists():
+        raise SystemExit(f"找不到 {args.db}")
+    n = bridge_resets(args.db, [SegmentReader(r) for r in args.raw])
+    print(f"跟丟後另開的地圖補了 {n} 條連線")
+    return 0
 
 
 def run_gravity(args) -> int:
@@ -367,6 +534,13 @@ def add_parser(sub) -> None:
     a.add_argument("--decimation", type=int, help="深度圖每 N×N 像素取 1 點（RTAB-Map 預設 4）；快速預覽用 8")
     a.add_argument("--poisson-depth", type=int, help="網格精細度（RTAB-Map 依場景大小自動決定，跨域是 10）；快速預覽用 8")
     a.set_defaults(run=run_export)
+    a = s.add_parser("bridge", help="跟丟後另開的地圖用陀螺儀接回去（重算軌跡後、補重力連線前）")
+    a.add_argument("db", type=Path)
+    a.add_argument("--raw", type=Path, nargs="+", required=True, help="原始錄影資料夾")
+    a.set_defaults(run=run_bridge)
+    a = s.add_parser("loops", help="在整張地圖找位置相近、時間相隔遠的關鍵幀補閉環（補重力連線之後）")
+    a.add_argument("db", type=Path)
+    a.set_defaults(run=run_loops)
     a = s.add_parser("gravity", help="依原始錄影的 IMU 幫 db 補重力連線（匯出時軌跡會對準重力）")
     a.add_argument("db", type=Path)
     a.add_argument("--raw", type=Path, nargs="+", required=True, help="原始錄影資料夾（合併過的 db 給多段）")

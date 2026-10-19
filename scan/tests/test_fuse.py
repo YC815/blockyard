@@ -108,3 +108,16 @@ def test_match_frames_by_stamp():
     poses = [(1.0, T), (1.0 + 2 * 0.066666, 2 * T)]
     got = match_frames([seg], poses)
     assert [row.idx for _, row, _ in got] == [0, 2]
+
+
+def test_clean_pre_clusters_huge_meshes():
+    import open3d as o3d
+
+    from scan.fuse import PRE_CLUSTER, clean
+
+    m = o3d.geometry.TriangleMesh.create_sphere(1.0, 300)  # 約 36 萬面，目標 1000 面：超過 PRE_CLUSTER 倍，走格點合併
+    assert len(m.triangles) > 1000 * PRE_CLUSTER
+    out = clean(m, 1000)
+    assert 0 < len(out.triangles) <= 1000
+    r = np.linalg.norm(np.asarray(out.vertices), axis=1)
+    assert r.min() > 0.9 and r.max() < 1.05  # 形狀還是球

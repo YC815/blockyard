@@ -14,7 +14,10 @@
          1 scan convert --every 2           30 fps 抽成 15 fps → work/rtabmap_in/
          2 scan rtab record-images          → work/raw.db
          3 scan rtab reprocess --odom       重算軌跡（中間幀也存）→ map.db
-           scan rtab gravity / check        用 IMU 補重力連線、檢查有沒有跟丟或轉歪（印「警告：」）
+           scan rtab bridge                 跟丟一兩幀就另開的地圖，用陀螺儀接回去
+           scan rtab gravity                用 IMU 補重力連線，並把整張地圖的起點轉正
+           scan rtab loops                  在整張地圖補找閉環（位置近、時間隔很遠的關鍵幀）
+           scan rtab check                  檢查有沒有跟丟或轉歪（印「警告：」）
          4 scan fuse                        全部幀 TSDF 融合＋原始照片烘貼圖
          5 scan build --imu                 用 IMU 校正地板、切塊、碰撞網格 → 模型/（預覽是 預覽/）
        管理頁「合併」＝ scripts/merge-scenes.sh <專案> <場景名> <段…>：
@@ -67,8 +70,19 @@ caffeinate -i bash scripts/merge-scenes.sh data/projects/<專案> <場景名> <�
 
 - 模型用 TSDF 融合全部幀、再用原始 1280×720 照片逐面烘貼圖，不用 `rtabmap-export`：後者只拿關鍵幀、每 4×4 像素取 1 點再擬合曲面，牆面波浪；貼圖把每張照片縮到約 140 px 寬拼成一張，很糊。
 - 重力連線：RTAB-Map 讀影像資料夾時不讀 IMU，自己補。沒補時跨域小空間有一段轉歪 22°（一面牆倒下來），補了降到 7°。只加在關鍵幀：中間幀也加會把相鄰幀拉開，地板融合出兩層。
+- 起點轉正（`scan rtab gravity`）：RTAB-Map 的地圖座標是第一幀相機，開頭相機俯仰多少整張圖就歪多少；最佳化時第一個節點固定，重力連線只能把後面扭過去。走廊開頭往下俯 42°，有 25% 的位姿被扭成上下顛倒；先整張轉正後偏差中位 1.4°。
+- 補閉環（`scan rtab loops`，rtabmap-detectMoreLoopClosures 半徑 2 m、60°、5 輪）：重算軌跡找到的閉環太少時軌跡會慢慢漂。自主教室地板 4 分鐘往上飄 25 cm、14.7% 的地板格有兩層，補完 1.9–3.4%。工具存檔會因字典撞號以 FATAL 結束，所以在副本上跑、只把新閉環複製回來。
 - 只融合 2 m 內的深度：遠處雙目深度有偏差，地板會變厚、疊層。
 - 重算軌跡跟丟後自動重開一段（`Odom/ResetCountdown`），並靠閉環接回；不然跟丟一次，後面整段報廢。
+- 接回跟丟的地圖（`scan rtab bridge`）：重開時 RTAB-Map 沿用上一幀的位置卻不連線，閉環沒接上就整段進不了模型（自主教室：第 19 秒甩鏡頭一幀沒對上，後面 6 分鐘全丟，模型只剩前 19 秒）。跟丟 2 秒內的直接連回去：轉動用陀螺儀積分（和 odometry 比，0.5 秒內差中位 0.5°）、平移當 0。補完自主教室 5713 幀全部進模型。
+
+## 給別人用自己的方法重建
+
+```bash
+scan/.venv/bin/scan share data/projects/<專案> --out data/exports/<名字>.zip   # 預設：有正式模型的全部段與場景
+```
+
+每段：scene.glb（貼圖轉 WebP）、每秒最清楚的一張關鍵幀（去畸變）、對齊到彩色的深度（毫米）、每張的相機位姿（跟 scene.glb 同座標）；場景：合併模型＋各段換到場景座標的矩陣。不含原始錄影與 map.db，5 段約 1 GB（原始錄影 31 GB）。格式寫在包裡的 README.txt。
 
 ## 網頁漫遊
 

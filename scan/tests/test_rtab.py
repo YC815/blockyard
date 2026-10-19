@@ -419,10 +419,10 @@ def test_shell_scripts_brace_variables_before_fullwidth_text():
 def _rtab_db(path, nodes, links):
     """最小的 RTAB-Map schema：nodes＝[(id, map_id, stamp[, weight])]，links＝[(from, to, type)]。weight 預設 0（關鍵幀）。"""
     con = sqlite3.connect(path)
-    con.execute("CREATE TABLE Node (id INTEGER, map_id INTEGER, stamp FLOAT, weight INTEGER DEFAULT 0)")
+    con.execute("CREATE TABLE Node (id INTEGER, map_id INTEGER, stamp FLOAT, weight INTEGER DEFAULT 0, pose BLOB)")
     nodes = [tuple(n) + (0,) * (4 - len(n)) for n in nodes]
     con.execute("CREATE TABLE Link (from_id INTEGER, to_id INTEGER, type INTEGER, information_matrix BLOB, transform BLOB, user_data BLOB)")
-    con.executemany("INSERT INTO Node VALUES (?, ?, ?, ?)", nodes)
+    con.executemany("INSERT INTO Node (id, map_id, stamp, weight) VALUES (?, ?, ?, ?)", nodes)
     con.executemany("INSERT INTO Link (from_id, to_id, type) VALUES (?, ?, ?)", links)
     con.commit()
     con.close()
@@ -455,6 +455,111 @@ def test_add_gravity_links(tmp_path):
     assert T[2, :3] == pytest.approx([0, 0, 1])  # 相機水平：世界 z 就是 base z
     assert len(rows[0][2]) == 36 * 8
     assert con.execute("SELECT COUNT(*) FROM Link WHERE type = 0").fetchone()[0] == 1
+
+
+def test_bridge_resets(tmp_path):
+    from scipy.spatial.transform import Rotation
+
+    db = tmp_path / "m.db"
+    # 3 跟丟（另開 map 1）；5、6 連續跟丟（map 2、3），7 接著追到；8 跟丟前停了 2.4 秒，超過 BRIDGE_MAX_S 不補
+    nodes = [(1, 0, 0.0), (2, 0, 0.1), (3, 1, 0.2), (4, 1, 0.3), (5, 2, 0.4), (6, 3, 0.5), (7, 3, 0.6), (8, 4, 3.0), (9, 4, 3.1)]
+    _rtab_db(db, nodes, [(1, 2, 0), (3, 4, 0), (6, 7, 0), (8, 9, 0)])
+    t = np.arange(0, 5, 0.005)
+    gyro = np.column_stack([t * 1e6, t * 1e6, np.tile([0, 0, 1.0], (len(t), 1))])  # 光學 z 每秒 1 弧度 = base x
+    seg = SimpleNamespace(imu=lambda kind: gyro, calib=SimpleNamespace(gyro_to_color=None))
+    assert rtab.bridge_resets(db, [seg]) == 3
+    assert rtab.bridge_resets(db, [seg]) == 0  # 已經連上的不重複加
+    con = sqlite3.connect(db)
+    rows = con.execute("SELECT from_id, to_id, transform, information_matrix FROM Link WHERE rowid > 4 ORDER BY rowid").fetchall()
+    assert [(a, b) for a, b, _, _ in rows] == [(2, 3), (3, 2), (4, 5), (5, 4), (5, 6), (6, 5)]
+    T = np.frombuffer(rows[2][2], np.float32).reshape(3, 4)
+    assert Rotation.from_matrix(T[:, :3]).as_rotvec() == pytest.approx([0.1, 0, 0], abs=1e-3)
+    assert T[:, 3] == pytest.approx([0, 0, 0])
+    assert len(rows[0][3]) == 36 * 8
+    assert rtab.disconnected_segments(db) == [(3.0, 3.1, 2)]
+
+
+def test_bridge_resets_without_gyro_uses_identity(tmp_path):
+    db = tmp_path / "m.db"
+    _rtab_db(db, [(1, 0, 0.0), (2, 1, 0.1)], [])
+    seg = SimpleNamespace(imu=lambda kind: np.zeros((0, 5)), calib=SimpleNamespace(gyro_to_color=None))
+    assert rtab.bridge_resets(db, [seg]) == 1
+    T = np.frombuffer(sqlite3.connect(db).execute("SELECT transform FROM Link").fetchone()[0], np.float32).reshape(3, 4)
+    assert T[:, :3] == pytest.approx(np.eye(3))
+
+
+def test_add_more_loops_copies_new_links_back(tmp_path, monkeypatch):
+    db = tmp_path / "m.db"
+    _rtab_db(db, [(1, 0, 0.0), (2, 0, 1.0), (3, 0, 2.0)], [(1, 2, 0), (2, 1, 0), (1, 3, 1), (3, 1, 1)])
+    monkeypatch.setattr(rtab, "find_tool", lambda name: tmp_path / name)
+    calls = []
+
+    def fake_run(cmd, env=None, capture_output=False):
+        calls.append(cmd)
+        con = sqlite3.connect(cmd[-1])  # 在副本上加閉環，結束碼不是 0（存字典時 FATAL）
+        con.executemany("INSERT INTO Link (from_id, to_id, type) VALUES (?, ?, 4)", [(2, 3), (3, 2)])
+        con.commit()
+        return subprocess.CompletedProcess(cmd, 1)
+
+    monkeypatch.setattr(rtab.subprocess, "run", fake_run)
+    assert rtab.add_more_loops(db) == 1
+    assert calls[0][1:7] == list(rtab.MORE_LOOPS_ARGS) and calls[0][-1] != str(db)  # 跑在副本上
+    assert rtab.add_more_loops(db) == 0  # 已經有的不重複加
+    links = sqlite3.connect(db).execute("SELECT from_id, to_id, type FROM Link ORDER BY rowid").fetchall()
+    assert links[4:] == [(2, 3, 4), (3, 2, 4)]
+    assert list(tmp_path.iterdir()) == [db]  # 副本刪掉了
+
+
+def test_bridge_resets_rechains_initial_poses(tmp_path):
+    from scipy.spatial.transform import Rotation
+
+    db = tmp_path / "m.db"
+    # map 0：1、2；2 之後跟丟，3 起另開 map 1，odometry 照原樣接著（3 的位姿 = 2 的位姿），4 在 3 前方 1 m
+    _rtab_db(db, [(1, 0, 0.0), (2, 0, 0.1), (3, 1, 0.2), (4, 1, 0.3)], [(1, 2, 0), (3, 4, 0)])
+    con = sqlite3.connect(db)
+    for nid, x in ((1, 0.0), (2, 1.0), (3, 1.0), (4, 2.0)):
+        T = np.hstack([np.eye(3), [[x], [0], [0]]]).astype(np.float32)
+        con.execute("UPDATE Node SET pose = ? WHERE id = ?", (T.tobytes(), nid))
+    con.commit()
+    con.close()
+    t = np.arange(0, 1, 0.005)
+    gyro = np.column_stack([t * 1e6, t * 1e6, np.tile([0, -10.0, 0], (len(t), 1))])  # 光學 −y = base z：0.1 秒左轉 1 弧度
+    seg = SimpleNamespace(imu=lambda kind: gyro, calib=SimpleNamespace(gyro_to_color=None))
+    assert rtab.bridge_resets(db, [seg]) == 1
+    poses = {i: np.frombuffer(p, np.float32).reshape(3, 4) for i, p in sqlite3.connect(db).execute("SELECT id, pose FROM Node")}
+    assert poses[2][:, 3] == pytest.approx([1, 0, 0])  # 跟丟前不動
+    assert Rotation.from_matrix(poses[3][:, :3]).as_rotvec() == pytest.approx([0, 0, 1.0], abs=1e-3)
+    assert poses[4][:, 3] == pytest.approx([1 + np.cos(1.0), np.sin(1.0), 0], abs=1e-3)  # 整張地圖跟著轉
+    before = sqlite3.connect(db).execute("SELECT pose FROM Node WHERE id = 4").fetchone()
+    rtab.bridge_resets(db, [seg])  # 再跑一次不會再轉
+    assert sqlite3.connect(db).execute("SELECT pose FROM Node WHERE id = 4").fetchone() == before
+
+
+def test_add_gravity_links_levels_odometry_frame(tmp_path):
+    from types import SimpleNamespace
+
+    db = tmp_path / "m.db"
+    _rtab_db(db, [(1, 0, 1.0), (2, 0, 2.0)], [(1, 2, 0)])
+    # odometry 座標 = 第一幀機體座標，相機往下俯 30°（繞 base y 轉）：IMU 量到的上方在 base 裡是傾斜的
+    a = np.radians(30)
+    Ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+    con = sqlite3.connect(db)
+    for nid, x in ((1, 0.0), (2, 1.0)):
+        con.execute("UPDATE Node SET pose = ? WHERE id = ?", (np.hstack([np.eye(3), [[x], [0], [0]]]).astype(np.float32).tobytes(), nid))
+    con.commit()
+    con.close()
+    up_base = Ry.T @ np.array([0, 0, 1.0])  # 世界的上方在（俯 30° 的）base 座標
+    up_optical = np.array([-up_base[1], -up_base[2], up_base[0]])  # optical_to_base 的反運算
+    t = np.arange(0, 5, 0.005)
+    acc = np.column_stack([t * 1e6, t * 1e6, np.tile(up_optical * 9.8, (len(t), 1))])
+    seg = SimpleNamespace(imu=lambda kind: acc, calib=SimpleNamespace(accel_to_color=None))
+    rtab.add_gravity_links(db, seg)
+    P = {i: np.frombuffer(p, np.float32).reshape(3, 4) for i, p in sqlite3.connect(db).execute("SELECT id, pose FROM Node")}
+    assert (P[1][:, :3] @ up_base) == pytest.approx([0, 0, 1], abs=1e-3)  # 轉正後第一幀的上方是 z
+    assert np.linalg.norm(P[2][:, 3]) == pytest.approx(1.0, abs=1e-5)  # 整張剛體轉，距離不變
+    before = P[2].tobytes()
+    rtab.add_gravity_links(db, seg)  # 再跑一次不會再轉
+    assert sqlite3.connect(db).execute("SELECT pose FROM Node WHERE id = 2").fetchone()[0] == before
 
 
 def test_runs():

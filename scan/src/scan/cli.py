@@ -7,7 +7,7 @@ import importlib
 
 from scan.rtab import ToolMissing
 
-MODULES = ("doctor", "camset", "record", "convert", "rtab", "fuse", "merge", "build")
+MODULES = ("doctor", "camset", "record", "convert", "rtab", "fuse", "merge", "build", "share")
 
 
 def build_parser() -> argparse.ArgumentParser:

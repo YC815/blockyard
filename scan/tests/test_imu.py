@@ -5,7 +5,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from scan.calib import Extrinsic
-from scan.imu import gravity_errors, gravity_rotation, map_up, optical_to_base, ups_optical
+from scan.imu import gravity_errors, gravity_rotation, gyro_rotation, map_up, optical_to_base, ups_optical
 
 
 def _seg(accel_fn, seconds=10.0, ext=None):
@@ -13,7 +13,7 @@ def _seg(accel_fn, seconds=10.0, ext=None):
     t = np.arange(0, seconds, 0.005)
     xyz = np.array([accel_fn(x) for x in t], float)
     acc = np.column_stack([t * 1e6, t * 1e6, xyz])
-    return SimpleNamespace(path="seg", imu=lambda kind: acc, calib=SimpleNamespace(accel_to_color=ext))
+    return SimpleNamespace(path="seg", imu=lambda kind: acc, calib=SimpleNamespace(accel_to_color=ext, gyro_to_color=ext))
 
 
 LEVEL = [0, -9.8, 0]  # 光學座標 y 朝下：相機水平時加速度計量到 −y 方向
@@ -59,3 +59,11 @@ def test_gravity_rotation_third_row_is_up(up):
     assert R @ R.T == pytest.approx(np.eye(3), abs=1e-9)
     assert np.linalg.det(R) == pytest.approx(1)
     assert R[2] == pytest.approx(np.array(up) / np.linalg.norm(up))
+
+
+def test_gyro_rotation_integrates_in_base_frame():
+    # 光學 z（鏡頭前方）每秒轉 1 弧度 = base 的 x 軸；0.5 秒轉 0.5 弧度
+    seg = _seg(lambda t: [0, 0, 1.0])
+    R = gyro_rotation(seg, 2.0, 2.5, seg.imu("gyro"))
+    assert Rotation.from_matrix(R).as_rotvec() == pytest.approx([0.5, 0, 0], abs=1e-3)
+    assert gyro_rotation(seg, 20.0, 21.0) is None  # 沒有資料

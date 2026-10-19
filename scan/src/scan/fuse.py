@@ -28,6 +28,8 @@ from scan.rawfmt import FrameRow, SegmentReader
 R_BASE_OPTICAL = np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]], float)
 FUSE_SIZE = (640, 360)  # 融合用的解析度：深度 848×480 對齊到彩色，再大只是空洞變多
 MIN_FRAGMENT_FACES = 500  # 融合後小於這個面數的不相連碎片丟掉
+PRE_CLUSTER = 20  # 面數超過目標這麼多倍，先格點合併再精細簡化（自主教室 760 萬面、目標 40 萬：不會觸發）
+PRE_TARGET = 8  # 格點合併後大約是目標面數的幾倍
 
 
 @dataclass
@@ -115,6 +117,12 @@ def clean(mesh, faces: int):
     if len(labels):
         mesh.remove_triangles_by_mask(counts[labels] < MIN_FRAGMENT_FACES)
         mesh.remove_unreferenced_vertices()
+    if len(mesh.triangles) > faces * PRE_CLUSTER:
+        # 二次誤差簡化在上千萬面時跑不完（走廊 18 分鐘：2654 萬面卡 3 小時以上），先用格點合併（線性時間）縮到約 PRE_TARGET 倍
+        import open3d as o3d
+
+        v = float(np.sqrt(2 * mesh.get_surface_area() / (PRE_TARGET * faces)))
+        mesh = mesh.simplify_vertex_clustering(v, o3d.geometry.SimplificationContraction.Average)
     if len(mesh.triangles) > faces:
         mesh = mesh.simplify_quadric_decimation(faces)
     mesh.remove_degenerate_triangles()

@@ -82,3 +82,25 @@ def gravity_rotation(up_base: np.ndarray) -> np.ndarray:
         x = np.cross(x / np.linalg.norm(x), z)
     x /= np.linalg.norm(x)
     return np.vstack([x, np.cross(z, x), z])
+
+
+def gyro_rotation(seg: SegmentReader, t0_s: float, t1_s: float, gyro: np.ndarray | None = None) -> np.ndarray | None:
+    """t0_s → t1_s 之間陀螺儀積分出的轉動（base_link）：R 使「t1 的姿態 = t0 的姿態 @ R」。這段沒有陀螺儀資料回 None。
+    gyro：seg.imu("gyro") 先讀好傳進來，避免每次重讀 CSV。"""
+    from scipy.spatial.transform import Rotation
+
+    g = seg.imu("gyro") if gyro is None else gyro
+    if not len(g):
+        return None
+    t = (g[:, 1] if g[0, 1] > 0 else g[:, 0]) / 1e6
+    lo, hi = np.searchsorted(t, [t0_s, t1_s])
+    if hi - lo < 2:
+        return None
+    ext = seg.calib.gyro_to_color
+    R_gc = ext.R if ext is not None else np.eye(3)
+    edges = np.clip(np.concatenate([[t0_s], (t[lo:hi - 1] + t[lo + 1:hi]) / 2, [t1_s]]), t0_s, t1_s)
+    w = optical_to_base(g[lo:hi, 2:5] @ R_gc.T)  # 光學座標 → base_link
+    R = np.eye(3)
+    for rv in w * np.diff(edges)[:, None]:
+        R = R @ Rotation.from_rotvec(rv).as_matrix()
+    return R
