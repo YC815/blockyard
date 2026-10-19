@@ -1,0 +1,80 @@
+import numpy as np
+import pytest
+import trimesh
+
+from scan.game import furniture as F
+from scan.game.fit import fit_item
+from scan.game.layout import regularize, to_room, to_world
+from scan.game.materials import tileable
+from scan.game.mesh import Mat, Parts, box, slab, walls
+
+
+def test_room_world_roundtrip():
+    xz = np.array([[1.0, 2.0], [-3.0, 0.5]])
+    assert to_world(to_room(xz, 37.0), 37.0) == pytest.approx(xz)
+
+
+def test_regularize_snaps_near_axis_edges_and_keeps_jogs():
+    # 歪歪的長方形，右邊有一個 30 cm 的凹
+    poly = np.array([[0, 0], [4, 0.05], [4.02, 1.5], [3.7, 1.52], [3.71, 3], [0.03, 3.02]], float)
+    out = regularize(poly)
+    d = np.diff(np.vstack([out, out[:1]]), axis=0)
+    assert np.all(np.isclose(d, 0, atol=1e-9).any(1))  # 每條邊都是水平或垂直
+    assert sorted({round(x, 1) for x in out[:, 0]}) == [0.0, 3.7, 4.0]  # 凹進去那段保留
+
+
+def test_walls_grow_outward_for_both_orientations():
+    from shapely.geometry import Point, Polygon
+
+    sq = np.array([[0, 0], [4, 0], [4, 3], [0, 3]], float)
+    for poly in (sq, sq[::-1]):
+        room = Polygon(poly)
+        for w in walls(poly, 0, 2.5, thick=0.1):
+            assert not room.contains(Point(w.centroid[0], w.centroid[2]))
+
+
+def test_slab_maps_xz_polygon_to_y_range():
+    m = slab(np.array([[0, 0], [2, 0], [2, 1], [0, 1]], float), -0.05, 0)
+    assert np.allclose(m.bounds, [[0, -0.05, 0], [2, 0, 1]])
+
+
+@pytest.mark.parametrize("item,top", [(F.DiningTable(height=0.74), 0.74), (F.ShellChair(back_h=0.88), 0.9), (F.Carrel(height=1.05, divider_h=0.3), 1.35),
+                                      (F.BarStool(seat_h=0.72), 0.99), (F.Banquette(back_h=0.95), 0.95)])
+def test_furniture_stands_on_floor_with_expected_height(item, top):
+    m = trimesh.util.concatenate([p for _, p in item.parts()])
+    assert m.bounds[0][1] == pytest.approx(0, abs=0.03)
+    assert m.bounds[1][1] == pytest.approx(top, abs=0.06)
+
+
+def test_place_rotates_local_x_to_requested_yaw():
+    (_, m), = F.place([("wood", box([1, 0, 0], [0.1, 0.1, 0.1]))], 5, 6, -np.pi / 2, 0)
+    assert m.centroid == pytest.approx([5, 0, 7], abs=1e-6)  # 本地 +x 轉 −90°（yaw）後朝 +z
+
+
+def test_fit_item_recovers_offset_and_turn():
+    scan_mesh = trimesh.util.concatenate([p for _, p in F.place(F.DiningTable().parts(), 0, 0, 0.0, 0)])
+    scan = trimesh.sample.sample_surface_even(scan_mesh, 30000, seed=1)[0]
+    guess = trimesh.util.concatenate([p for _, p in F.place(F.DiningTable().parts(), 0.12, -0.08, np.radians(8), 0)])
+    dx, dz, ang, before, after = fit_item(guess, scan, 0.0)
+    assert after < before and after < 0.01
+    assert abs(np.degrees(ang)) == pytest.approx(8, abs=3)  # 轉回來約 8°（點對點對齊在平面上收斂慢；方向依 (x, z) 平面的慣例）
+    assert np.hypot(dx, dz) > 0.08
+
+
+def test_tileable_wraps_seamlessly():
+    rng = np.random.default_rng(0)
+    img = (rng.random((64, 64, 3)) * 255).astype(np.uint8)
+    t = tileable(img).astype(float)
+    inner = np.abs(np.diff(t, axis=1)).mean()
+    seam = np.abs(t[:, 0] - t[:, -1]).mean()
+    assert seam < inner * 1.5  # 左右接起來的落差跟圖裡相鄰像素差不多
+
+
+def test_parts_export_glb(tmp_path):
+    P = Parts()
+    P.add("wood", box([0, 0.5, 0], [1, 1, 1]))
+    P.add("lamp", box([2, 0.5, 0], [0.2, 0.2, 0.2]))
+    sc = P.scene({"wood": Mat((0.7, 0.5, 0.3)), "lamp": Mat(emissive=(1, 1, 1))})
+    sc.export(tmp_path / "s.glb")
+    back = trimesh.load(tmp_path / "s.glb")
+    assert len(back.geometry) == 2

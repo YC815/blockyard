@@ -15,6 +15,12 @@ const valid = {
 };
 
 describe('parseSceneJson', () => {
+  it('accepts optional lit shading with light positions and rejects bad values', () => {
+    expect(parseSceneJson({ ...valid, shading: 'lit', lights: [[0, 2.4, 0]] }).shading).toBe('lit');
+    expect(() => parseSceneJson({ ...valid, shading: 'fancy' })).toThrow(/shading/);
+    expect(() => parseSceneJson({ ...valid, lights: [[0, 1]] })).toThrow(/lights/);
+  });
+
   it('accepts a valid scene', () => {
     expect(parseSceneJson(valid).spawn.position).toEqual([1, 1.3, -2]);
   });

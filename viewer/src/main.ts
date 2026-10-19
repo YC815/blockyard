@@ -1,5 +1,5 @@
 import './style.css';
-import { Color, Euler, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
+import { Color, Euler, HemisphereLight, PerspectiveCamera, PointLight, Scene, Vector3, WebGLRenderer } from 'three';
 import { PointerLockControls } from 'three/examples/jsm/controls/PointerLockControls.js';
 import { Hud } from './hud';
 import { Keys, readMove } from './input';
@@ -34,6 +34,15 @@ async function main(): Promise<void> {
   // 場景 ID 是 data/projects/ 底下的相對路徑（學校/段/<段>/模型），每一段各自編碼、斜線照留
   const loaded = await loadScene(`/scenes/${sceneBase(name)}`, (m) => hud.status(m));
   scene.add(loaded.render);
+  if (loaded.info.shading === 'lit') {
+    // 遊戲版沒有烘進去的光影：天光＋地面反光打底，吊燈位置放點光源
+    scene.add(new HemisphereLight(0xffffff, 0x8a7a66, 1.6));
+    for (const p of loaded.info.lights ?? []) {
+      const l = new PointLight(0xfff2e0, 4, 7, 1.5);
+      l.position.set(...p);
+      scene.add(l);
+    }
+  }
 
   const player = new Player(loaded.bvh);
   const avatar = new Avatar(player.radius, player.height); // 第三人稱才顯示的碰撞膠囊

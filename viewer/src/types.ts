@@ -11,6 +11,10 @@ export interface SceneJson {
   bounds: { min: Vec3; max: Vec3 };
   tiles: { name: string; min: Vec3; max: Vec3; faces: number }[];
   stats?: Record<string, number>;
+  /** baked（預設）：掃描貼圖已帶現場光影，一律無光照顯示；lit：遊戲版的乾淨幾何，保留材質並打燈。 */
+  shading?: 'baked' | 'lit';
+  /** lit 時的點光源位置（例如吊燈），世界座標。 */
+  lights?: Vec3[];
 }
 
 const bad = (msg: string) => new Error(`scene.json 格式錯誤：${msg}`);
@@ -28,5 +32,7 @@ export function parseSceneJson(data: unknown): SceneJson {
   if (!d.spawn || !isVec3(d.spawn.position) || typeof d.spawn.yaw !== 'number') throw bad('spawn 格式錯誤');
   if (!d.bounds || !isVec3(d.bounds.min) || !isVec3(d.bounds.max)) throw bad('bounds 格式錯誤');
   if (!Array.isArray(d.tiles)) throw bad('tiles 應為陣列');
+  if (d.shading !== undefined && d.shading !== 'baked' && d.shading !== 'lit') throw bad('shading 應為 baked 或 lit');
+  if (d.lights !== undefined && !(Array.isArray(d.lights) && d.lights.every(isVec3))) throw bad('lights 應為座標陣列');
   return d as SceneJson;
 }

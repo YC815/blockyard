@@ -28,11 +28,20 @@ export async function loadScene(base: string, onProgress?: (msg: string) => void
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   onProgress?.('載入場景網格…');
   const render = (await loader.loadAsync(`${base}/${info.render}`)).scene;
-  toUnlit(render);
+  if (info.shading === 'lit') doubleSided(render);
+  else toUnlit(render);
   onProgress?.('載入碰撞網格…');
   const collision = (await loader.loadAsync(`${base}/${info.collision}`)).scene;
   const bvh = new MeshBVH(collisionGeometryFrom(collision));
   return { info, render, bvh };
+}
+
+/** 遊戲版（lit）：保留材質受光照，只改成雙面（理由同 toUnlit）。 */
+export function doubleSided(root: Object3D): void {
+  root.traverse((o) => {
+    const mesh = o as Mesh;
+    if (mesh.isMesh) (mesh.material as Material).side = DoubleSide;
+  });
 }
 
 /** 掃描貼圖已經帶著現場光影：一律改成不受光照的材質。 */

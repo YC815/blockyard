@@ -1,6 +1,6 @@
 import { BoxGeometry, DoubleSide, Group, Mesh, type MeshBasicMaterial, MeshStandardMaterial, Texture } from 'three';
 import { describe, expect, it } from 'vitest';
-import { collisionGeometryFrom, toUnlit } from '../src/loader';
+import { collisionGeometryFrom, doubleSided, toUnlit } from '../src/loader';
 
 describe('loader helpers', () => {
   it('collision geometry applies world transforms and merges meshes', () => {
@@ -31,5 +31,15 @@ describe('loader helpers', () => {
     root.add(mesh);
     toUnlit(root);
     expect((mesh.material as MeshBasicMaterial).side).toBe(DoubleSide);
+  });
+
+  it('doubleSided keeps lit materials (game-version scenes) and draws both sides', () => {
+    const mat = new MeshStandardMaterial();
+    const mesh: Mesh = new Mesh(new BoxGeometry(), mat);
+    const root = new Group();
+    root.add(mesh);
+    doubleSided(root);
+    expect(mesh.material).toBe(mat);
+    expect(mat.side).toBe(DoubleSide);
   });
 });
