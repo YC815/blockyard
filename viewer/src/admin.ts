@@ -82,6 +82,9 @@ export function fmtBytes(n: number): string {
 
 /** 場景 ID（可能含 /）→ 網頁漫遊網址 */
 export const sceneUrl = (id: string) => `/?scene=${encodeURIComponent(id)}`;
+/** 遊戲版的導覽影片（/scenes 直接給檔案）；帶修改時間，重做之後不會拿到快取的舊片 */
+export const tourUrl = (project: string, game: string, updated: string) =>
+  `/scenes/${[project, '遊戲版', game, '導覽', 'tour.mp4'].map(encodeURIComponent).join('/')}?v=${encodeURIComponent(updated)}`;
 const isActive = (j: JobView) => j.status === 'queued' || j.status === 'running';
 const PACK: Record<PackMode, { label: string; hint: string }> = {
   models: { label: '只帶模型', hint: '預覽、模型、合併的場景。給別人看網頁漫遊用。不含原始錄影、中間檔、map.db、工作紀錄。' },
@@ -591,6 +594,8 @@ function retrySpec(j: JobView): unknown {
       return { kind: 'pack', project: j.project, mode: j.pack?.mode };
     case 'import':
       return { kind: 'import', zip: j.import?.zip, overwrite: j.import?.overwrite ?? [] };
+    case 'tour':
+      return { kind: 'tour', project: j.project, name: j.name };
     default:
       return { kind: j.kind, project: j.project, segment: j.segment };
   }
@@ -1036,11 +1041,15 @@ function gamesSection(p: ProjectView): Child[] {
             { class: 'buttons' },
             g.model.exists ? h('a', { class: 'button primary', href: sceneUrl(g.model.id), target: '_blank' }, '開啟 ↗') : null,
             g.model.exists && g.sourceId ? h('a', { class: 'button', href: sceneUrl(g.sourceId), target: '_blank' }, '開啟掃描版 ↗') : null,
+            g.tour ? h('a', { class: 'button', href: tourUrl(p.name, g.name, g.tour), target: '_blank' }, '看導覽影片 ↗') : null,
+            g.model.exists
+              ? h('button', { onclick: () => act(() => api('/jobs', { kind: 'tour', project: p.name, name: g.name }), `已排入：導覽影片「${g.name}」`) }, g.tour ? '重做導覽影片' : '做導覽影片')
+              : null,
           ),
         ),
       ),
     ),
-    h('p', { class: 'muted small' }, '遊戲版是用掃描當參考重建的輕量模型（方塊格局、參數化家具、照片貼圖），用 scan 指令建置。開啟後按 G 在遊戲版／掃描版之間切換（同位置、同視角），I 看家具清單，對準家具點一下看判斷依據。'),
+    h('p', { class: 'muted small' }, '遊戲版是用掃描當參考重建的輕量模型（方塊格局、參數化家具、照片貼圖），用 scan 指令建置。開啟後按 G 在遊戲版／掃描版之間切換（同位置、同視角），I 看家具清單，對準家具點一下看判斷依據，M 插旗回報問題。「做導覽影片」自動挑幾個前推鏡頭剪成一支影片（空間越大越長），約幾分鐘。'),
   ];
 }
 

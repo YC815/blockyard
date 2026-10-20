@@ -9,6 +9,7 @@ const TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
 };
 
 /** openSync 丟這些錯誤碼＝「沒有這個檔案」：路徑中間有一段其實是檔案、名字太長、網址帶 NUL 字元，都跟不存在一樣回 404。 */
@@ -65,7 +66,15 @@ function fail(res: ServerResponse, status: 404 | 500): void {
  * 先開檔，再用同一個 fd 判斷是不是檔案、讀出來：stat 與開檔之間沒有空窗，scan build 中途換掉資料夾也不影響已經開著的檔案。
  * 找不到回 404，其他打不開的原因（沒有讀取權限…）回 500，都不會丟出未捕捉的例外。
  */
-function sendFile(res: ServerResponse, file: string): void {
+/** 「bytes=a-b」「bytes=a-」「bytes=-n」→ [start, end]（含）；不合法或超出回 null（整個檔案照常送） */
+export function parseRange(header: string | undefined, size: number): [number, number] | null {
+  const m = header?.match(/^bytes=(\d*)-(\d*)$/);
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  const [start, end] = m[1] === '' ? [Math.max(0, size - Number(m[2])), size - 1] : [Number(m[1]), m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1)];
+  return start <= end && start < size ? [start, end] : null;
+}
+
+function sendFile(res: ServerResponse, file: string, range?: string): void {
   let fd: number;
   try {
     fd = openSync(file, 'r');
@@ -73,8 +82,11 @@ function sendFile(res: ServerResponse, file: string): void {
     return fail(res, MISSING.has((e as NodeJS.ErrnoException).code ?? '') ? 404 : 500);
   }
   let status: 200 | 404 | 500 = 200;
+  let size = 0;
   try {
-    if (!fstatSync(fd).isFile()) status = 404;
+    const st = fstatSync(fd);
+    if (!st.isFile()) status = 404;
+    size = st.size;
   } catch {
     status = 500;
   }
@@ -84,7 +96,15 @@ function sendFile(res: ServerResponse, file: string): void {
   }
   res.setHeader('Content-Type', TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream');
   res.setHeader('Cache-Control', 'no-cache');
-  const stream = createReadStream(file, { fd });
+  res.setHeader('Accept-Ranges', 'bytes');
+  // 影片要能跳著讀（Safari 沒有 Range 回應不播）
+  const r = parseRange(range, size);
+  if (r) {
+    res.statusCode = 206;
+    res.setHeader('Content-Range', `bytes ${r[0]}-${r[1]}/${size}`);
+    res.setHeader('Content-Length', String(r[1] - r[0] + 1));
+  }
+  const stream = createReadStream(file, r ? { fd, start: r[0], end: r[1] } : { fd });
   // 讀檔出錯：第一個位元組還沒送出去就回 500（連線留著，下一個請求照常）；已經送出一部分就只能中斷連線。
   // 不用 stream.pipeline：它出錯時一律 destroy res，連 500 都回完了還會把 keep-alive 連線砍掉，client 重用那條連線就失敗。
   stream.on('error', () => {
@@ -106,6 +126,6 @@ export function scenesHandler(root: string) {
     }
     const file = resolveScenePath(root, url);
     if (!file) return fail(res, 404);
-    sendFile(res, file);
+    sendFile(res, file, req.headers.range);
   };
 }

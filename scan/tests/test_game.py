@@ -1,4 +1,5 @@
 import json
+import math
 import numpy as np
 import pytest
 import trimesh
@@ -261,3 +262,41 @@ def test_fit_output_drops_includes_and_labels_types():
     out = fit_output(spec)
     assert "includes" not in out and out["types"]["table"]["label"] == "木紋方桌"
     assert "label" not in spec["types"]["table"]  # 建置用的清單不動
+
+
+def _box_room(tmp_path, w=8.0, d=6.0, fy=-1.4):
+    """8×6 m 的空房間（地板＋四面牆）＋中間一張桌子，存成遊戲版資料夾（collision.glb、scene.json、instances.fit.json）。"""
+    from scan.game.mesh import box
+
+    parts = [box([w / 2, fy - 0.05, d / 2], [w, 0.1, d]), box([w / 2, fy + 1.4, -0.05], [w, 2.8, 0.1]), box([w / 2, fy + 1.4, d + 0.05], [w, 2.8, 0.1]),
+             box([-0.05, fy + 1.4, d / 2], [0.1, 2.8, d]), box([w + 0.05, fy + 1.4, d / 2], [0.1, 2.8, d]), box([w / 2, fy + 0.4, d / 2], [1.6, 0.8, 0.8])]
+    (tmp_path / "模型").mkdir()
+    trimesh.util.concatenate(parts).export(tmp_path / "模型" / "collision.glb")
+    (tmp_path / "模型" / "scene.json").write_text(json.dumps({"spawn": {"position": [1.0, fy + 1.5, 1.0], "yaw": 0}}))
+    (tmp_path / "instances.fit.json").write_text(json.dumps({"frame": {"yaw_deg": 0.0, "floor_y": fy}, "items": [{"type": "t", "u": w / 2, "v": d / 2}]}))
+    return tmp_path
+
+
+def test_tour_plans_push_in_shots_inside_the_room(tmp_path):
+    from scan.game import tour
+
+    G = tour.grids(_box_room(tmp_path))
+    shots, stats = tour.plan(G)
+    assert stats["floor_m2"] == pytest.approx(48, abs=4)
+    assert 3 <= len(shots) <= 5  # 48 m² → 每 10 m² 一顆，看夠了會提早停
+    for s in shots:
+        assert 3.0 <= s["seconds"] <= 5.0
+        for x, z in (s["start"], s["end"]):
+            assert 0.3 < x < 7.7 and 0.3 < z < 5.7  # 不貼牆、不出房間
+        assert not (3.0 < s["end"][0] < 5.0 and 2.4 < s["end"][1] < 3.6)  # 不撞進桌子
+    assert shots[0] == min(shots, key=lambda s: math.dist(s["start"], (1.0, 1.0)))  # 從離出生點最近的開始
+
+
+def test_tour_camera_looks_along_yaw_and_slightly_down():
+    from scan.game.tour import c2w, heading
+
+    T = c2w(1, 2, 3, math.radians(90), math.radians(-7))
+    fwd = T[:3, 2]  # OpenCV 相機看 +z
+    assert fwd[[0, 2]] / np.linalg.norm(fwd[[0, 2]]) == pytest.approx(heading(math.radians(90)), abs=1e-9)
+    assert fwd[1] == pytest.approx(math.sin(math.radians(-7)))
+    assert T[:3, 1][1] < 0  # OpenCV 的 y 朝下

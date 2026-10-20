@@ -6,7 +6,7 @@ import { type ImportInfo, type PackMode, packExcludes, stageRemote, writeJson } 
 export { validName } from './projects.ts';
 
 // 管理頁的背景工作：生成（scripts/build-raw.sh）、快速預覽（build-raw.sh --preview）、合併（scripts/merge-scenes.sh）、
-// 打包（viewer/scripts/pack.sh）與匯入（viewer/scripts/import.sh）。
+// 打包（viewer/scripts/pack.sh）、匯入（viewer/scripts/import.sh）與遊戲版導覽影片（scripts/game-tour.sh）。
 // 狀態全部放在檔案裡（<專案>/工作紀錄/<id>.json、<id>.log、<id>.exit；匯入的放 data/projects/.工作紀錄/，因為專案可能還不存在），
 // 伺服器關掉、Vite 重啟都不會錯亂：
 // - 腳本用 detached 跑在自己的 session，輸出直接寫進 log 檔，dev server 關掉（或終端機視窗關掉）工作照跑。
@@ -14,7 +14,7 @@ export { validName } from './projects.ts';
 // - 沒有 .exit、行程也不在了 = 中斷（當機、重開機、被砍）。
 // 佇列是全域的，同一時間只跑一個（很吃 CPU 與記憶體，打包、匯入也不能跟生成同時動同一個專案）；排隊中的要等管理頁開著才會開始。
 
-export type JobKind = 'build' | 'preview' | 'merge' | 'pack' | 'import';
+export type JobKind = 'build' | 'preview' | 'merge' | 'pack' | 'import' | 'tour';
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'interrupted' | 'canceled';
 
 export interface ImportPlan extends ImportInfo {
@@ -29,7 +29,7 @@ export interface Job {
   project: string;
   /** build／preview：段/ 底下的資料夾名 */
   segment?: string;
-  /** merge：新場景名（場景/<name>/） */
+  /** merge：新場景名（場景/<name>/）；tour：遊戲版名（遊戲版/<name>/） */
   name?: string;
   /** merge：段資料夾名，第一個是座標原點 */
   segments?: string[];
@@ -174,6 +174,8 @@ export function outputKey(j: Pick<Job, 'kind' | 'project' | 'segment' | 'name'>)
       return `${j.project}/段/${j.segment}/預覽`;
     case 'merge':
       return `${j.project}/場景/${j.name}/模型`;
+    case 'tour':
+      return `${j.project}/遊戲版/${j.name}/導覽`;
     default:
       return `${j.kind}:${j.project}`;
   }
@@ -447,6 +449,8 @@ export class JobRunner {
         return ['bash', 'scripts/build-raw.sh', ...(job.kind === 'preview' ? ['--preview'] : []), this.arg(path.join(proj, '段', job.segment!))];
       case 'merge':
         return ['bash', 'scripts/merge-scenes.sh', this.arg(proj), job.name!, ...(job.segments ?? [])];
+      case 'tour':
+        return ['bash', 'scripts/game-tour.sh', this.arg(proj), job.name!];
       case 'pack': {
         const { mode, out } = job.pack!;
         const script = path.join(this.helperDir, 'pack.sh');

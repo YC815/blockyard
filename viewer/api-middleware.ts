@@ -36,7 +36,8 @@ import {
 //   POST /current                  切換目前專案 { name }（寫 data/projects/.current）
 //   GET  /projects/<名>/size       每種打包各約多大
 //   POST /jobs                     排工作：{ kind: 'build' | 'preview', project, segment }、{ kind: 'merge', project, name, segments }、
-//                                  { kind: 'pack', project, mode: 'models' | 'results' | 'all' | 'remote' }、{ kind: 'import', zip, overwrite: [...] }
+//                                  { kind: 'pack', project, mode: 'models' | 'results' | 'all' | 'remote' }、{ kind: 'import', zip, overwrite: [...] }、
+//                                  { kind: 'tour', project, name }（遊戲版導覽影片，已經有了就換掉）
 //   POST /build-all                還沒有正式模型的段全部排進去 { project }
 //   POST /rebuild                  刪掉成品再排一次：{ project, segment, kind: 'build' | 'preview' } 或 { project, scene }
 //   POST /jobs/<id>/cancel         取消排隊或停止進行中
@@ -199,6 +200,8 @@ function describeJob(runner: JobRunner, j: Job, meta: (p: string, f: string) => 
     }
     case 'import':
       return { title: `匯入「${j.project}」`, from: j.import?.zip ?? '', sceneId: null, output: null };
+    case 'tour':
+      return { title: `導覽影片「${j.name}」`, from: `${j.project}／遊戲版 ${j.name}`, sceneId: null, output: null };
   }
 }
 
@@ -370,6 +373,13 @@ export function jobSpec(runner: JobRunner, body: Record<string, unknown>, replac
       throw bad(`已經有場景「${name}」；換個名字，或在場景清單按「刪掉重做」`);
     }
     return { kind, project, name, segments: segments as string[] };
+  }
+  if (kind === 'tour') {
+    const name = body.name;
+    if (!safeFolder(name)) throw bad('遊戲版名不對');
+    const game = path.join(runner.projectsDir, project, '遊戲版', name);
+    if (!existsSync(path.join(game, '模型', 'scene.json')) || !existsSync(path.join(game, 'instances.fit.json'))) throw bad(`遊戲版「${name}」還沒建好，不能做導覽影片`);
+    return { kind, project, name };
   }
   if (kind === 'pack') {
     const mode = body.mode;

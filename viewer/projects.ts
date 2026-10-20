@@ -269,6 +269,8 @@ export interface GameVersion {
   source: string | null;
   /** 參考的掃描模型的場景 ID；它的 scene.json 不在就是 null */
   sourceId: string | null;
+  /** 導覽影片 導覽/tour.mp4 的最後修改時間（ISO）；還沒做是 null */
+  tour: string | null;
 }
 
 /** 模組：instances.json 的 modules[].spec（相對那份清單）指到的資料夾名，沒有 spec 用 name */
@@ -305,6 +307,12 @@ export function listGameVersions(projectsDir: string, project: string): GameVers
     } catch {
       // 剛好被換掉
     }
+    let tour: string | null = null;
+    try {
+      tour = statSync(path.join(projectsDir, rel, '導覽', 'tour.mp4')).mtime.toISOString();
+    } catch {
+      // 還沒做
+    }
     const users = usedBy.get(name) ?? [];
     const modules = moduleNames(spec);
     return {
@@ -321,6 +329,7 @@ export function listGameVersions(projectsDir: string, project: string): GameVers
       removed: sum.removed,
       source,
       sourceId: sourceId && existsSync(path.join(projectsDir, sourceId, 'scene.json')) ? sourceId : null,
+      tour,
     };
   });
 }

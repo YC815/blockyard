@@ -41,7 +41,7 @@
 
 「相機自檢」「開始錄影」要開相機（root），會開一個終端機視窗，輸入電腦密碼後開始。也可以直接雙擊 `scripts/` 裡的 `doctor.command`、`record.command`（錄進 `data/projects/.current` 記的專案）。
 
-生成、合併、打包、匯入都在背景排隊跑，一次跑一個，看得到第幾步、預估剩下時間與 log。成品已經有了要重做，按「刪掉重做」（只刪那一段的 `預覽/` 或 `模型/`）。工作紀錄在 `<專案>/工作紀錄/`。
+生成、合併、打包、匯入、遊戲版的導覽影片都在背景排隊跑，一次跑一個，看得到第幾步、預估剩下時間與 log。成品已經有了要重做，按「刪掉重做」（只刪那一段的 `預覽/` 或 `模型/`）。工作紀錄在 `<專案>/工作紀錄/`。
 
 `scripts/start.command`：RTAB-Map 現場建圖，336L 目前接不上（RTAB-Map 內附 Orbbec SDK 2.8.7 的彩色串流起不來），不使用。
 
@@ -125,7 +125,7 @@ scaner_school/
 ├── scan/        Python 3.12（uv）：scan 指令
 ├── rtabmap/     RTAB-Map 參數（params.toml）與用法（README.md）
 ├── viewer/      管理頁與網頁漫遊（Vite、TypeScript、Three.js）
-├── scripts/     doctor.command、record.command（管理頁按鈕開的）、build-raw.sh、merge-scenes.sh（管理頁生成／合併用的）、
+├── scripts/     doctor.command、record.command（管理頁按鈕開的）、build-raw.sh、merge-scenes.sh、game-tour.sh（管理頁生成／合併／導覽影片用的）、
 │                start.command＋start.sh（RTAB-Map 現場建圖，不使用）、fetch-deps.sh、e2e-tum.sh（端到端測試）
 ├── docs/        資料結構.md、現場SOP.md、週一測試清單.md（舊）、設計與計畫（superpowers/）
 └── data/        不進 git

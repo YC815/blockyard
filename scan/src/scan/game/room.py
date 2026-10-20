@@ -722,3 +722,6 @@ def add_parser(sub) -> None:
     a.add_argument("--instances", type=Path, required=True)
     a.add_argument("--out", type=Path, required=True)
     a.set_defaults(run=lambda args: build(args.segment, args.instances, args.out, progress=lambda m: print(m, flush=True)) and 0)
+    from scan.game.tour import add_parser as tour_parser
+
+    tour_parser(s)

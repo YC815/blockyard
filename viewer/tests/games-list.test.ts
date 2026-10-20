@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { collectState } from '../api-middleware';
-import { JobRunner } from '../jobs';
+import { collectState, jobSpec } from '../api-middleware';
+import { JobRunner, outputKey } from '../jobs';
 import { listGameVersions } from '../projects';
 
 // 管理頁的遊戲版清單：做好的（新的有 source、舊的只有段名）、建置中（有 fit、還沒有 scene.json）、
@@ -35,6 +35,7 @@ write('學校/遊戲版/自主教室/instances.fit.json', {
   removed: [{ type: 'chair', u: 2, v: 0, rot: 0, sure: false }],
 });
 write('學校/遊戲版/自主教室/模型/scene.json', scene());
+write('學校/遊戲版/自主教室/導覽/tour.mp4', 'mp4');
 // 新的：有 source；合併兩個模組
 write('學校/遊戲版/新合併/instances.json', { modules: [{ name: '跨域', spec: '../跨域/instances.json' }, { name: '小空間' }] });
 write('學校/遊戲版/新合併/instances.fit.json', { items: [{ type: 'x', u: 0, v: 0 }] });
@@ -68,6 +69,8 @@ describe('listGameVersions', () => {
     expect([g.model.exists, g.model.id, g.module, g.faces, g.items, g.unsure, g.removed]).toEqual([true, '學校/遊戲版/自主教室/模型', false, 9948, 2, 1, 1]);
     expect([g.source, g.sourceId]).toEqual([`段/${SEG}`, `學校/段/${SEG}/模型`]);
     expect(g.updated).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(g.tour).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(games.get('新合併')!.tour).toBeNull();
   });
 
   it('uses scene.json source and lists merged modules; modules are marked and not openable', () => {
@@ -88,6 +91,17 @@ describe('listGameVersions', () => {
 
   it('is empty for a project without 遊戲版/', () => {
     expect(listGameVersions(projects, '沒有')).toEqual([]);
+  });
+});
+
+describe('tour jobs', () => {
+  const runner = new JobRunner({ root, caffeinate: false });
+  it('queues only finished game versions, keyed by their 導覽/ folder', () => {
+    const spec = jobSpec(runner, { kind: 'tour', project: '學校', name: '自主教室' });
+    expect(spec).toEqual({ kind: 'tour', project: '學校', name: '自主教室' });
+    expect(outputKey(spec)).toBe('學校/遊戲版/自主教室/導覽');
+    expect(() => jobSpec(runner, { kind: 'tour', project: '學校', name: '建置中' })).toThrow('還沒建好');
+    expect(() => jobSpec(runner, { kind: 'tour', project: '學校', name: '../段' })).toThrow('名不對');
   });
 });
 

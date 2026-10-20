@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { listScenes, resolveScenePath, scenesHandler } from '../scenes-middleware';
+import { listScenes, parseRange, resolveScenePath, scenesHandler } from '../scenes-middleware';
 
 describe('scenes middleware', () => {
   it('resolves files inside the root', () => {
@@ -26,6 +26,16 @@ describe('scenes middleware', () => {
     } finally {
       rmSync(root, { recursive: true, force: true }); // brief 原本不清，每跑一次測試就在 tmp 留一個資料夾
     }
+  });
+});
+
+describe('parseRange', () => {
+  it('reads byte ranges for video seeking and ignores bad ones', () => {
+    expect(parseRange('bytes=0-99', 1000)).toEqual([0, 99]);
+    expect(parseRange('bytes=900-', 1000)).toEqual([900, 999]);
+    expect(parseRange('bytes=-100', 1000)).toEqual([900, 999]);
+    expect(parseRange('bytes=0-5000', 1000)).toEqual([0, 999]);
+    for (const bad of [undefined, 'bytes=-', 'bytes=1000-', 'bytes=5-1', 'items=0-1', 'bytes=0-1,5-9']) expect(parseRange(bad, 1000)).toBeNull();
   });
 });
 

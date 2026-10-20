@@ -3,7 +3,7 @@ import type { Job, JobKind, LogInfo } from './jobs.ts';
 // 工作的進度與預估完成時間。
 // - 有子進度數字的步驟（轉檔、寫資料庫、重算軌跡）：用即時速率推剩下的時間。
 // - 沒有數字的（匯出網格前半段、build、還沒開始的步驟）：用之前做完的工作「每單位花幾秒」×這次的大小。
-//   單位：生成／預覽是錄影幀數，合併是各段 map.db 的 MB，打包是要打包的 MB，匯入是 zip 的 MB。還沒有做完過的工作就用內建預設（下面 DEFAULT_PER_UNIT）。
+//   單位：生成／預覽是錄影幀數，合併是各段 map.db 的 MB，打包是要打包的 MB，匯入是 zip 的 MB，導覽影片一支算 1。還沒有做完過的工作就用內建預設（下面 DEFAULT_PER_UNIT）。
 // - 整體進度照時間加權（build 2 秒那一步不再佔 20%）。
 
 /** 各工作預計會有的步驟（log 還沒印出來時用；印出來之後以 log 為準）。同 scripts/*.sh。 */
@@ -13,6 +13,7 @@ export const PLAN: Record<JobKind, string[]> = {
   merge: ['對齊並融合', 'build'],
   pack: ['打包'],
   import: ['解壓縮', '搬進專案'],
+  tour: ['渲染導覽影片'],
 };
 
 /**
@@ -32,9 +33,10 @@ const DEFAULT_PER_UNIT: Record<string, number> = {
   'pack:1': 0.02,
   'import:1': 0.01,
   'import:2': 0.0005,
+  'tour:1': 400, // 跨域合併（72 m²、25 秒影片）約 6–7 分鐘
 };
 /** 不知道大小時當作的大小：5000 幀（約 3 分鐘的錄影）、兩段約 130 MB 的地圖、1 GB 的打包／zip */
-const TYPICAL_UNITS: Record<JobKind, number> = { build: 5000, preview: 5000, merge: 130, pack: 1000, import: 1000 };
+const TYPICAL_UNITS: Record<JobKind, number> = { build: 5000, preview: 5000, merge: 130, pack: 1000, import: 1000, tour: 1 };
 
 /** 預覽的前 3 步跟正式模型一樣，共用紀錄 */
 const key = (kind: JobKind, n: number) => (kind === 'preview' && n <= 3 ? `build:${n}` : `${kind}:${n}`);
