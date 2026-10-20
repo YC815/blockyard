@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { distanceTo, fitText, gameOf, itemText, nearestItem, parseFit, scanSourceId, summarizeFit, toRoom, toWorld } from '../src/game';
+import { distanceTo, fitText, gameOf, itemLabel, itemText, nearestItem, parseFit, scanSourceId, summarizeFit, toRoom, toWorld } from '../src/game';
 
 // 照 data/projects/學校/遊戲版/自主教室/instances.fit.json 的樣子縮小
 const fit = {
@@ -54,6 +54,15 @@ describe('summarizeFit', () => {
         { type: 'carrel', label: '隔板桌（carrel）', count: 1, unsure: 0 },
       ],
     });
+  });
+});
+
+describe('itemLabel', () => {
+  it('prefers the label written by the build, then the kind table, then the bare type', () => {
+    const lasers = parseFit({ types: { 'kua/laser': { kind: 'KuaLaserBig', label: '大型雷射切割機' } }, items: [{ type: 'kua/laser', u: 0, v: 0 }] });
+    expect(itemLabel(lasers.items[0])).toBe('大型雷射切割機（kua/laser）');
+    expect(itemLabel({ type: 'table', kind: 'DiningTable' })).toBe('桌子（table）');
+    expect(itemLabel({ type: 'x', kind: 'Unknown' })).toBe('x');
   });
 });
 

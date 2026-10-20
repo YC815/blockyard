@@ -14,6 +14,8 @@ export interface FitItem {
   type: string;
   /** types 裡的 kind（DiningTable、ShellChair…），清單沒寫是 '' */
   kind: string;
+  /** types 裡的 label（建置時從類別說明取的中文名），沒有是 '' */
+  label: string;
   /** 房間座標（公尺）：u 往右、v 往下 */
   u: number;
   v: number;
@@ -56,6 +58,7 @@ function parseItem(raw: unknown, types: Record<string, unknown>): FitItem | null
   return {
     type: it.type,
     kind: str(t.kind),
+    label: str(t.label),
     u,
     v,
     rot: num(it.rot) ?? 0,
@@ -93,8 +96,11 @@ const KIND_LABEL: Record<string, string> = {
   PhotoBox: '照片方塊',
 };
 
-/** 「桌子（table）」；不認得的 kind 只給 type */
-export const itemLabel = (it: Pick<FitItem, 'type' | 'kind'>) => (KIND_LABEL[it.kind] ? `${KIND_LABEL[it.kind]}（${it.type}）` : it.type);
+/** 「桌子（table）」：中文名優先用建置寫的 label，再用 kind 對照表；都沒有只給 type */
+export const itemLabel = (it: Pick<FitItem, 'type' | 'kind'> & { label?: string }) => {
+  const name = it.label || KIND_LABEL[it.kind];
+  return name ? `${name}（${it.type}）` : it.type;
+};
 
 export interface TypeCount {
   type: string;
