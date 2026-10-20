@@ -240,6 +240,7 @@ def build_furniture(L: Layout, spec: dict) -> list:
     for it in spec["items"]:
         t = dict(spec["types"][it["type"]])
         cls = KINDS[t.pop("kind")]
+        t.pop("label", None)  # 給檢視器看的中文名，不是家具參數（instances.fit.json 當模組時會帶進來）
         t.update({k: it[k] for k in FURNITURE_ARGS if k in it})
         if cls is F.PhotoBox:
             t["key"] = f"photo_{it['id']}"

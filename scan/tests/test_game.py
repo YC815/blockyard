@@ -247,3 +247,12 @@ def test_walls_from_part_file_with_holes(tmp_path):
     L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [9, 0], [9, 9], [0, 9]], float), ceilings=[])
     apply_walls(L, spec)
     assert L.footprint.area == pytest.approx(15)
+
+
+def test_type_label_is_not_a_furniture_argument():
+    from scan.game.layout import Layout
+    from scan.game.room import build_furniture
+
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [4, 0], [4, 4], [0, 4]], float), ceilings=[])
+    spec = {"types": {"table": {"kind": "DiningTable", "label": "木紋方桌"}}, "items": [{"type": "table", "u": 1, "v": 1, "rot": 0}]}
+    assert len(build_furniture(L, spec)) == 1
