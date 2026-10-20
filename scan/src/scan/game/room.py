@@ -272,9 +272,9 @@ def _chain(vals: np.ndarray, gap: float) -> list[np.ndarray]:
 
 def tidy(spec: dict) -> dict:
     """擬合後排整齊：轉角拉回房間方向的直角，同類同方向的家具座標相近的對成一排（擬合一件件微調，會差幾度、幾公分）。
-    合併場景裡每件的 axis 是它所屬模組的房間方向（在場景座標裡）；吊燈、貼牆的、標 free_rot 的不動。"""
+    合併場景裡每件的 axis 是它所屬模組的房間方向（在場景座標裡）；吊燈、貼牆的、標 free_rot 或 fixed（量準的）的不動。"""
     spec = json.loads(json.dumps(spec))
-    movable = [it for it in spec["items"] if spec["types"][it["type"]]["kind"] not in NOT_FITTED and not it.get("wall") and not it.get("free_rot")]
+    movable = [it for it in spec["items"] if spec["types"][it["type"]]["kind"] not in NOT_FITTED and not it.get("wall") and not it.get("free_rot") and not it.get("fixed")]
     for it in movable:
         a = it.get("axis", 0.0)
         r = it["rot"] - a
