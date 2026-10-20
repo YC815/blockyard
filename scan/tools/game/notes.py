@@ -88,6 +88,17 @@ def where(mods: list[dict], point, normal) -> tuple[dict | None, list, list]:
     return None, [], []
 
 
+def hanging_ids(sp: Path) -> set[str]:
+    """吊在天花板上的物件（類別 no_fit）的 id：附近家具只看平面，點地板、桌面也會列到頭頂的燈，要濾掉。"""
+    try:
+        from scan.game.room import KINDS
+    except Exception:  # props 有檔案寫到一半就不濾
+        return set()
+    fit = json.loads((sp / "instances.fit.json").read_text())
+    hang = {t for t, d in fit.get("types", {}).items() if getattr(KINDS.get(d.get("kind")), "no_fit", False)}
+    return {it["id"] for it in fit["items"] if it.get("id") and it["type"] in hang}
+
+
 def face(normal) -> str:
     y = normal[1]
     return "朝上的面（地板、桌面）" if y > 0.7 else "朝下的面（天花板、底面）" if y < -0.7 else "直立的面（牆、物件側面）"
@@ -102,6 +113,7 @@ def show(sp: Path, everything: bool) -> None:
     proj = sp.parent.parent
     mods = modules(sp, proj)
     owners = {m["name"]: items_in(m["spec"]) for m in mods}
+    hanging = hanging_ids(sp)
     for n in notes:
         at = datetime.fromisoformat(n["created"].replace("Z", "+00:00")).astimezone().strftime("%m-%d %H:%M")
         print(f"\n#{n['id']}［{STATUS[n['status']]}］{at}（插旗時看的是{n['version']}）")
@@ -121,6 +133,8 @@ def show(sp: Path, everything: bool) -> None:
         else:
             print("  不在任何模組的 region 裡（場景自己的項目或格局）")
         for it in n.get("items", []):
+            if it["id"] in hanging and (h.get("height") or 0) < 1.8:
+                continue
             mod = next((x for x in mods if x["prefix"] and it["id"].startswith(x["prefix"])), mods[0] if not mods[0]["prefix"] else None)
             local = it["id"][len(mod["prefix"]):] if mod else it["id"]
             src = owners.get(mod["name"], {}).get(local) if mod else None
