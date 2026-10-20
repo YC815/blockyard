@@ -37,12 +37,17 @@ class Preset:
     voxel: float  # TSDF 格子邊長（公尺）
     trunc: float  # 只融合這個距離以內的深度（公尺）：遠處的雙目深度有系統性偏差，疊多了地板會變厚
     step: int  # 每幾個有位姿的幀融合一張
-    faces: int  # 簡化後的面數
+    faces: int  # 簡化後的面數（per_m2 不是 0 時是下限）
     bake: bool  # 烘貼圖（否則只有頂點色）
+    per_m2: float = 0.0  # 每平方公尺表面給幾個面：大場景（合併三段、長走廊）固定面數會粗到糊掉
+    max_faces: int = 0  # per_m2 算出來的上限
+
+
 
 
 # 正式：跨域實測 2 m 時地板有兩層的格子 3.1%（3 m 是 11.4%，重力只加關鍵幀後 2.2%）
-FULL = Preset(voxel=0.01, trunc=2.0, step=1, faces=400_000, bake=True)
+# 面數：單間教室（約 240 m² 表面）40 萬面＝每 m² 約 1,550 面；合併三段（1,100 m²）原本只剩 200 面／m²，所以改成依面積、至少 40 萬
+FULL = Preset(voxel=0.01, trunc=2.0, step=1, faces=400_000, bake=True, per_m2=1000.0, max_faces=1_500_000)
 # 預覽：只看哪裡沒掃到，粗格子、跳幀、不烘貼圖
 PREVIEW = Preset(voxel=0.03, trunc=2.0, step=3, faces=100_000, bake=False)
 
@@ -108,6 +113,17 @@ def integrate(frames, voxel: float, trunc: float, progress=print):
     if vol.hashmap().size() == 0:
         return o3d.geometry.TriangleMesh()
     return vol.extract_triangle_mesh().to_legacy()
+
+
+def face_budget(area_m2: float, preset: Preset) -> int:
+    """簡化的目標面數：preset.faces 起跳，有 per_m2 就依表面積加，最多 max_faces。"""
+    return int(min(max(preset.faces, area_m2 * preset.per_m2), preset.max_faces or preset.faces)) if preset.per_m2 else preset.faces
+
+
+def spatial_order(centers: np.ndarray, block_m: float = 10.0) -> np.ndarray:
+    """三角形依所在的 block_m 見方格子排序（同 scan build 的分塊）：貼圖分成好幾張時，同一塊的三角形多半在同一張。"""
+    cell = np.floor(centers[:, [0, 1]] / block_m).astype(int)  # RTAB-Map 座標 z 上，水平是 x、y
+    return np.lexsort((cell[:, 1], cell[:, 0]))
 
 
 def clean(mesh, faces: int):
@@ -192,7 +208,15 @@ def _remap(img, u, v):
     return cv2.remap(img, u.astype(np.float32), v.astype(np.float32), cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).reshape(-1, 3)[:n]
 
 
-def bake(V, F, vertex_colors, best, photos, cell: int = 12, tex: int = 8192):
+CELL, TEX = 12, 8192  # 每個三角形在貼圖上分到 CELL×CELL px；一張貼圖 TEX×TEX
+
+
+def atlas_capacity(cell: int = CELL, tex: int = TEX) -> int:
+    """一張貼圖放得下幾個三角形。"""
+    return (tex // cell) ** 2
+
+
+def bake(V, F, vertex_colors, best, photos, cell: int = CELL, tex: int = TEX):
     """photos：[(內參 3×3, BGR 去畸變全解析度, 相機→地圖 4×4)]，索引對應 best。沒有照片的三角形用頂點色（RGB 0–1）。
     回傳 (貼圖 BGR tex×tex×3, 每個三角形三個角的 UV n×3×2，OBJ 慣例 v 往上)。"""
     origin, px, bary, corners = atlas_layout(len(F), cell, tex)
@@ -221,17 +245,25 @@ def bake(V, F, vertex_colors, best, photos, cell: int = 12, tex: int = 8192):
     return img, uv
 
 
-def write_obj(out: Path, name: str, V, F, uv, img) -> Path:
-    """<name>_mesh.obj＋<name>.mtl＋<name>.jpg。每個三角形三個角各自一組 vt。"""
-    cv2.imwrite(str(out / f"{name}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
-    (out / f"{name}.mtl").write_text(f"newmtl tex\nKa 1 1 1\nKd 1 1 1\nmap_Kd {name}.jpg\n")
+def write_obj(out: Path, name: str, V, F, uv, img, per_image: int | None = None) -> Path:
+    """<name>_mesh.obj＋<name>.mtl＋<name>.jpg。每個三角形三個角各自一組 vt。
+    img 可以是好幾張（bake 一張放不下時）：第 k 張是 <name>.jpg、<name>_1.jpg…，對到 F 的第 k 段（每段 per_image 個，預設 atlas_capacity()）。"""
+    imgs = img if isinstance(img, list) else [img]
+    names = [name] + [f"{name}_{k}" for k in range(1, len(imgs))]
+    for n, im in zip(names, imgs):
+        cv2.imwrite(str(out / f"{n}.jpg"), im, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    (out / f"{name}.mtl").write_text("".join(f"newmtl tex{k or ''}\nKa 1 1 1\nKd 1 1 1\nmap_Kd {n}.jpg\n" for k, n in enumerate(names)))
+    cap = len(F) if len(imgs) == 1 else per_image or atlas_capacity()
     path = out / f"{name}_mesh.obj"
     with open(path, "w") as f:
-        f.write(f"mtllib {name}.mtl\nusemtl tex\n")
+        f.write(f"mtllib {name}.mtl\n")
         np.savetxt(f, V, fmt="v %.5f %.5f %.5f")
         np.savetxt(f, uv.reshape(-1, 2), fmt="vt %.7f %.7f")
         vt = np.arange(len(F) * 3).reshape(-1, 3) + 1
-        np.savetxt(f, np.stack([F[:, 0] + 1, vt[:, 0], F[:, 1] + 1, vt[:, 1], F[:, 2] + 1, vt[:, 2]], 1), fmt="f %d/%d %d/%d %d/%d")
+        rows = np.stack([F[:, 0] + 1, vt[:, 0], F[:, 1] + 1, vt[:, 1], F[:, 2] + 1, vt[:, 2]], 1)
+        for k in range(len(imgs)):
+            f.write(f"usemtl tex{k or ''}\n")
+            np.savetxt(f, rows[k * cap : (k + 1) * cap], fmt="f %d/%d %d/%d %d/%d")
     return path
 
 
@@ -266,8 +298,9 @@ def fuse(frames, out: Path, name: str, preset: Preset, photo_window: int = 3, pr
 
     progress(f"融合 {len(used)} 幀（格子 {preset.voxel * 100:.0f} cm、深度 {preset.trunc:g} m 內）")
     mesh = integrate(gen(), preset.voxel, preset.trunc, progress)
-    progress(f"網格 {len(mesh.triangles)} 面，簡化到 {preset.faces} 面（{time.time() - t0:.0f} 秒）")
-    mesh = clean(mesh, preset.faces)
+    faces = face_budget(mesh.get_surface_area(), preset)
+    progress(f"網格 {len(mesh.triangles)} 面、表面 {mesh.get_surface_area():.0f} m²，簡化到 {faces} 面（{time.time() - t0:.0f} 秒）")
+    mesh = clean(mesh, faces)
     if not len(mesh.triangles):
         raise ValueError("融合出來是空的：位姿和錄影對不上，或深度都在範圍外")
     if not preset.bake:
@@ -277,7 +310,9 @@ def fuse(frames, out: Path, name: str, preset: Preset, photo_window: int = 3, pr
         return path
 
     V, F = np.asarray(mesh.vertices), np.asarray(mesh.triangles)
-    centers, normals = V[F].mean(1), np.asarray(mesh.triangle_normals)
+    order = spatial_order(V[F].mean(1))
+    F = F[order]
+    centers, normals = V[F].mean(1), np.asarray(mesh.triangle_normals)[order]
     picks = []  # 每 photo_window 幀挑最清楚的一張當候選照片
     for i in range(0, len(frames), photo_window):
         picks.append(max(frames[i : i + photo_window], key=lambda f: _sharpness(f[0].reader.color(f[1].idx))))
@@ -286,8 +321,15 @@ def fuse(frames, out: Path, name: str, preset: Preset, photo_window: int = 3, pr
     best = choose_views(centers, normals, views)
     progress(f"有照片的三角形 {np.mean(best >= 0) * 100:.0f}%（沒照片的用頂點色）")
     photos = [(s.color.matrix(), undistort(s.reader.color(row.idx), s.maps), T) for s, row, T in picks]
-    img, uv = bake(V, F, np.asarray(mesh.vertex_colors), best, photos)
-    path = write_obj(out, name, V, F, uv, img)
+    cap = atlas_capacity()
+    imgs, uvs = [], []
+    for k in range(0, len(F), cap):  # 一張貼圖放不下就分好幾張（每張 8192²）
+        img, uv = bake(V, F[k : k + cap], np.asarray(mesh.vertex_colors), best[k : k + cap], photos)
+        imgs.append(img)
+        uvs.append(uv)
+    if len(imgs) > 1:
+        progress(f"貼圖分成 {len(imgs)} 張")
+    path = write_obj(out, name, V, F, np.concatenate(uvs), imgs, cap)
     progress(f"完成：{len(F)} 面（{time.time() - t0:.0f} 秒）")
     return path
 

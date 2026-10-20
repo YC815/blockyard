@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import trimesh
 
-from scan.fuse import R_BASE_OPTICAL, atlas_layout, bake, choose_views, clean, integrate, match_frames, write_base_poses, write_obj
+from scan.fuse import R_BASE_OPTICAL, atlas_capacity, atlas_layout, bake, choose_views, clean, integrate, match_frames, write_base_poses, write_obj
 from scan.rawfmt import FrameRow
 
 K = np.array([[300.0, 0, 160], [0, 300.0, 120], [0, 0, 1]])
@@ -121,3 +121,35 @@ def test_clean_pre_clusters_huge_meshes():
     assert 0 < len(out.triangles) <= 1000
     r = np.linalg.norm(np.asarray(out.vertices), axis=1)
     assert r.min() > 0.9 and r.max() < 1.05  # 形狀還是球
+
+
+def test_face_budget_scales_with_area():
+    from scan.fuse import FULL, PREVIEW, face_budget
+
+    assert face_budget(240, FULL) == FULL.faces  # 單間教室：不變
+    assert face_budget(1143, FULL) == 1_143_000  # 合併三段
+    assert face_budget(10_000, FULL) == FULL.max_faces
+    assert face_budget(10_000, PREVIEW) == PREVIEW.faces
+
+
+def test_write_obj_with_several_atlases(tmp_path):
+    V = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], float)
+    F = np.array([[0, 1, 2], [1, 3, 2], [0, 1, 3]])
+    photo = np.zeros((240, 320, 3), np.uint8)
+    cap = atlas_capacity(cell=12, tex=24)  # 一張放 4 個；這裡 per_image 2 測切段
+    imgs, uvs = [], []
+    for k in range(0, 3, 2):
+        img, uv = bake(V, F[k : k + 2], np.zeros((4, 3)), np.array([-1] * len(F[k : k + 2])), [(K, photo, np.eye(4))], cell=12, tex=24)
+        imgs.append(img)
+        uvs.append(uv)
+    path = write_obj(tmp_path, "room", V, F, np.concatenate(uvs), imgs, per_image=2)
+    assert (tmp_path / "room.jpg").exists() and (tmp_path / "room_1.jpg").exists() and cap == 4
+    sc = trimesh.load(path, process=False)
+    assert sum(len(g.faces) for g in sc.geometry.values()) == 3 and len(sc.geometry) == 2
+
+
+def test_spatial_order_groups_blocks():
+    from scan.fuse import spatial_order
+
+    c = np.array([[25.0, 1, 0], [1.0, 1, 0], [15.0, 1, 0], [2.0, 1, 0]])
+    assert spatial_order(c).tolist() == [1, 3, 2, 0]
