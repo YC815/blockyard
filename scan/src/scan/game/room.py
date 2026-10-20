@@ -40,7 +40,7 @@ def world_frames(seg_dir: Path, step: int = 3):
 
 def load_spec(path: Path) -> dict:
     """讀清單；includes（相對於清單的 glob，例如 "parts/*.json"）的片段依檔名順序合進來：types、colors 補沒有的，items、doors、not_seats 接在後面，
-    remove_ids 列的 id 從清單拿掉。
+    remove_ids 列的 id 從清單拿掉，override_types 直接換掉同名類型的定義。
     一件物件一個片段檔，好幾個人可以同時寫不同物件。"""
     spec = json.loads(path.read_text())
     for pat in spec.get("includes", []):
@@ -52,6 +52,7 @@ def load_spec(path: Path) -> dict:
                     spec[key].setdefault(k, v)
             for key in ("items", "doors", "not_seats"):
                 spec[key] = spec.get(key, []) + part.get(key, [])
+            spec["types"].update(part.get("override_types", {}))  # 換掉既有類型的定義（自主教室的椅子換成精修版）
             drop = set(part.get("remove_ids", []))  # 片段做好的真物件取代主清單的佔位（照片方塊、推測的檯面）
             spec["items"] = [it for it in spec["items"] if it.get("id") not in drop]
     return spec
