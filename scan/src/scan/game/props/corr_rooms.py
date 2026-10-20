@@ -103,6 +103,9 @@ class CorrRoomPod:
     cabinet: bool = True  # 左後角圓頂木櫃
     back_round: float = 0.0  # >0：左後角（-x、-z）做這個半徑的直立圓弧轉角
     back_wall: float = 0.0  # >0：從左邊起這麼寬做白色後牆（沒被書櫃擋住的那段）
+    back_glass: bool = True  # 後面（書櫃背後）一道黑框玻璃牆（照片 #27724、#27732、#30720：房間裡看後面是黑框玻璃，不是直接看到書櫃）
+    back_mullions: tuple = (-0.55, 0.55)  # 後玻璃的黑色直框（離中心）
+    back_rail_y: float = 0.95  # 後玻璃的橫框高
 
     def _outer(self, e: float = 0.0) -> np.ndarray:
         """外圈（e>0 往外長、e<0 往內縮）。"""
@@ -146,6 +149,16 @@ class CorrRoomPod:
         # 後牆（露在走道的那段）
         if self.back_wall > 0:
             out.append((shell, bx(-W / 2 + Rb, -W / 2 + self.back_wall, 0.0, H - 0.05, -D, -D + 0.08)))
+        # 後玻璃牆（黑框：上下框、直框、一道橫框），跟書櫃的玻璃背板隔一點
+        if self.back_glass:
+            g0 = -W / 2 + self.back_wall if self.back_wall > 0 else xl
+            zb = -D + 0.04
+            out.append(("croom_backglass", bx(g0, xr, fy, ceil, zb - 0.005, zb + 0.005)))
+            out.append((frame, bx(g0, xr, ceil - 0.06, ceil + 0.01, zb - 0.02, zb + 0.02)))
+            out.append((frame, bx(g0, xr, fy - 0.01, fy + 0.05, zb - 0.02, zb + 0.02)))
+            out.append((frame, bx(g0, xr, self.back_rail_y - 0.02, self.back_rail_y + 0.02, zb - 0.02, zb + 0.02)))
+            for x in (g0 + 0.02, xr - 0.02, *[m for m in self.back_mullions if g0 + 0.1 < m < xr - 0.1]):
+                out.append((frame, bx(x - 0.025, x + 0.025, fy, ceil, zb - 0.02, zb + 0.02)))
         # 木地板
         out.append(("croom_floor", bx(xl, xr, fy - 0.01, fy + 0.004, -D + 0.02, gz)))
 
@@ -242,10 +255,12 @@ class CorrRoomChair:
     width: float = 0.46
     depth: float = 0.50
     back_h: float = 0.92  # 椅背頂（從 y0 起）
+    mat: str = "croom_chair"  # 軟墊顏色
+    leg: str = "black_metal"  # 椅腳
 
     def parts(self) -> list[Part]:
         y0, sh, w, d = self.y0, self.seat_h, self.width, self.depth
-        out: list[Part] = [("croom_chair", bx(-w / 2, w / 2, y0 + sh - 0.08, y0 + sh, -d / 2, d / 2 - 0.02))]
+        out: list[Part] = [(self.mat, bx(-w / 2, w / 2, y0 + sh - 0.08, y0 + sh, -d / 2, d / 2 - 0.02))]
         for k in np.linspace(-1, 1, 5):  # 椅背：五片沿弧排列的板，往後仰
             ang = k * 0.42
             x, z = np.sin(ang) * w / 2, -d / 2 + 0.02 + (1 - np.cos(ang)) * w / 2 * 0.6
@@ -254,12 +269,12 @@ class CorrRoomChair:
             T = trimesh.transformations.rotation_matrix(-ang, [0, 1, 0]) @ T
             T[:3, 3] = [x, y0 + (sh + self.back_h) / 2 - 0.02, z - 0.03]
             panel.apply_transform(T)
-            out.append(("croom_chair", panel))
+            out.append((self.mat, panel))
         for sx in (-1, 1):
             for sz in (-1, 1):
                 top = np.array([sx * (w / 2 - 0.06), y0 + sh - 0.08, sz * (d / 2 - 0.08)])
                 foot = np.array([sx * (w / 2 - 0.03), y0 + 0.01, sz * (d / 2 - 0.03)])
-                out.append(("black_metal", cylinder(top, foot, 0.012, 8)))
+                out.append((self.leg, cylinder(top, foot, 0.014 if self.leg != "black_metal" else 0.012, 8)))
         return out
 
 
@@ -325,37 +340,212 @@ class CorrRoomHexCase:
 @dataclass
 class CorrRoomDoor:
     """教室木門：淺木紋門板、正中偏上一個深色圓窗、黑色門框、銀色把手（照片 #31908 學習教室、#17052、#18432）。
-    tablet：門邊牆上的小平板＋藍色門牌（handle 那一側再過去 tablet_x）。原點在門框正面中間、地面上，門板朝 +z。"""
+    tablet：門邊牆上的小平板＋藍色門牌（handle 那一側再過去 tablet_x）。原點在門框正面中間、地面上，門板朝 +z。
+    open：門板往背面（-z）打開的角度（鉸鏈在把手的另一邊）；lintel：>0 時門框上面補一塊牆到這個高度（門洞上方沒有牆的時候）。"""
 
     width: float = 0.85
     height: float = 2.1
     window_d: float = 0.42
     window_y: float = 1.5
     window_aspect: float = 1.0  # 寬／高（>1 是橫的橢圓窗）
+    window_mat: str = "croom_porthole"
     handle: float = 1.0  # +1：把手在右（正面看），-1：在左
     tablet_x: float = 0.0  # ≠0：平板中心離門中心（正面看往右為正）
+    plate_y: float = 0.0  # >0：門板上藍色門牌的高度（照片 #9432：圓窗下面）
+    open: float = 0.0
+    lintel: float = 0.0
+    lintel_d: float = 0.12
 
     def parts(self) -> list[Part]:
         w, h = self.width, self.height
         out: list[Part] = [
-            ("croom_door", bx(-w / 2, w / 2, 0, h, -0.04, 0.0)),
             ("croom_frame", bx(-w / 2 - 0.05, -w / 2, 0, h + 0.05, -0.05, 0.012)),
             ("croom_frame", bx(w / 2, w / 2 + 0.05, 0, h + 0.05, -0.05, 0.012)),
             ("croom_frame", bx(-w / 2 - 0.05, w / 2 + 0.05, h, h + 0.05, -0.05, 0.012)),
         ]
-        sx = np.sqrt(self.window_aspect)
-        win = trimesh.creation.cylinder(self.window_d / 2, 0.006, sections=36)
-        win.apply_scale([sx, 1 / sx, 1]).apply_translation([0, self.window_y, 0.002])
-        ring = trimesh.creation.annulus(self.window_d / 2, self.window_d / 2 + 0.02, 0.01, sections=36)
-        ring.apply_scale([sx, 1 / sx, 1]).apply_translation([0, self.window_y, 0.004])
-        out += [("croom_porthole", win), ("croom_frame", ring)]
-        hx = self.handle * (w / 2 - 0.08)
-        out.append(("croom_handle", cylinder([hx, 1.0, 0.0], [hx, 1.0, 0.06], 0.01, 8)))
-        out.append(("croom_handle", cylinder([hx, 1.0, 0.055], [hx - self.handle * 0.13, 1.0, 0.055], 0.011, 8)))
+        if self.lintel > h + 0.05:
+            out.append(("croom_lintel", bx(-w / 2 - 0.05, w / 2 + 0.05, h + 0.05, self.lintel, -self.lintel_d, 0.0)))
         if self.tablet_x:
             xc = self.tablet_x
             out.append(("croom_screen", bx(xc - 0.13, xc + 0.13, 1.32, 1.52, 0.0, 0.02)))
             out.append(("croom_sign", bx(xc - 0.12, xc + 0.12, 1.6, 1.68, 0.0, 0.006)))
+        # 門板（鉸鏈在把手的另一邊）：先做關著的樣子，再繞鉸鏈轉 open 度
+        lw = w - 0.01
+        leaf: list[Part] = [("croom_door", bx(-lw / 2, lw / 2, 0.005, h - 0.005, -0.04, 0.0))]
+        sx = np.sqrt(self.window_aspect)
+        for zf, sgn in ((0.0, 1), (-0.04, -1)):  # 兩面都有圓窗框、把手
+            win = trimesh.creation.cylinder(self.window_d / 2, 0.006, sections=36)
+            win.apply_scale([sx, 1 / sx, 1]).apply_translation([0, self.window_y, zf + sgn * 0.002])
+            ring = trimesh.creation.annulus(self.window_d / 2, self.window_d / 2 + 0.02, 0.01, sections=36)
+            ring.apply_scale([sx, 1 / sx, 1]).apply_translation([0, self.window_y, zf + sgn * 0.004])
+            leaf += [(self.window_mat, win), ("croom_frame", ring)]
+            hx = self.handle * (w / 2 - 0.08)
+            leaf.append(("croom_handle", cylinder([hx, 1.0, zf], [hx, 1.0, zf + sgn * 0.06], 0.01, 8)))
+            leaf.append(("croom_handle", cylinder([hx, 1.0, zf + sgn * 0.055], [hx - self.handle * 0.13, 1.0, zf + sgn * 0.055], 0.011, 8)))
+        if self.plate_y:
+            leaf.append(("croom_sign", bx(-0.1, 0.1, self.plate_y - 0.07, self.plate_y + 0.07, 0.0, 0.006)))
+        if self.open:
+            xh = -self.handle * w / 2
+            for _, m in leaf:
+                m.apply_translation([-xh, 0, 0.02])
+                roty(m, self.handle * np.radians(self.open), [xh, 0, -0.02])
+        return out + leaf
+
+
+@dataclass
+class CorrMeetFront:
+    """會議室（討論室）臨走道那面隔間（照片 #23208、#27852、#24180、#28152）：木紋板牆到 2.3 m，中間挖一個大圓角長方形落地窗（裝玻璃、黑色直框＋一道橫框），
+    兩端各一扇木門（橫橢圓小圓窗、黑色門框、黑色把手），門邊白框平板；上面一截白色封板接天花板。scanbox 正面量的窗、門、框位置。
+    原點在隔間正面（走道那面）中間、地面上，正面朝 +z，牆厚往 -z。"""
+
+    width: float = 5.4
+    height: float = 2.3
+    thick: float = 0.1
+    win_x: tuple = (-1.66, 1.24)  # 大窗左右（離中心）
+    win_y: tuple = (0.06, 2.22)
+    win_r: float = 0.75  # 大窗圓角
+    mullions: tuple = (-0.8, 0.22)  # 窗裡的黑色直框
+    rail_y: float = 1.01  # 窗裡的黑色橫框
+    doors: tuple = (-2.3, 1.66)  # 門中心
+    door_w: float = 0.8
+    door_h: float = 2.1
+    handles: tuple = (1.0, -1.0)  # 各門把手在哪一邊（正面看 +1 右）
+    window_d: float = 0.34
+    window_aspect: float = 1.35
+    tablets: tuple = ()  # 平板中心 x
+    soffit: float = 3.0  # 白色封板頂
+
+    def parts(self) -> list[Part]:
+        from shapely.geometry import Polygon
+
+        W, H, T = self.width, self.height, self.thick
+        x0, x1 = self.win_x
+        y0, y1 = self.win_y
+        hole = rrect(x0, x1, y0, y1, (self.win_r,) * 4, 10)
+        panel = Polygon([(-W / 2, 0), (W / 2, 0), (W / 2, H), (-W / 2, H)], [hole[::-1]]).buffer(0)
+        for d in self.doors:  # 門的位置挖空，門另外做
+            panel = panel.difference(Polygon([(d - self.door_w / 2 - 0.04, -0.1), (d + self.door_w / 2 + 0.04, -0.1),
+                                              (d + self.door_w / 2 + 0.04, self.door_h + 0.04), (d - self.door_w / 2 - 0.04, self.door_h + 0.04)]))
+        out: list[Part] = []
+        for g in getattr(panel, "geoms", [panel]):
+            m = trimesh.creation.extrude_polygon(g, T)
+            m.apply_translation([0, 0, -T])
+            out.append(("croom_meet_wood", m))
+        out.append(("croom_lintel", bx(-W / 2, W / 2, H, self.soffit, -T, 0.0)))  # 上面的白色封板
+        gz = -T / 2
+        out.append(("glass", bx(x0 + 0.02, x1 - 0.02, y0 + 0.02, y1 - 0.02, gz - 0.006, gz + 0.006)))
+        # 窗邊一圈黑色細框（沿圓角輪廓）、直框、橫框
+        ring = Polygon(rrect(x0, x1, y0, y1, (self.win_r,) * 4, 10)).difference(Polygon(rrect(x0 + 0.03, x1 - 0.03, y0 + 0.03, y1 - 0.03, (self.win_r - 0.03,) * 4, 10)))
+        m = trimesh.creation.extrude_polygon(ring, T + 0.01)
+        m.apply_translation([0, 0, -T - 0.005])
+        out.append(("croom_frame", m))
+        for x in self.mullions:
+            out.append(("croom_frame", bx(x - 0.03, x + 0.03, y0, y1, gz - 0.035, gz + 0.035)))
+        out.append(("croom_frame", bx(x0, x1, self.rail_y - 0.025, self.rail_y + 0.025, gz - 0.035, gz + 0.035)))
+        # 兩端的門（關著）、門框
+        for d, hd in zip(self.doors, self.handles):
+            door = CorrRoomDoor(width=self.door_w, height=self.door_h, window_d=self.window_d, window_aspect=self.window_aspect,
+                                handle=hd, plate_y=1.88)
+            for mat, m in door.parts():
+                m.apply_translation([d, 0, 0.0])
+                out.append((mat if mat != "croom_door" else "croom_meet_door", m))
+        for x in self.tablets:
+            out.append(("croom_tablet", bx(x - 0.24, x + 0.24, 1.3, 1.64, 0.0, 0.025)))
+            out.append(("croom_screen", bx(x - 0.215, x + 0.215, 1.33, 1.61, 0.025, 0.028)))
+        return out
+
+
+@dataclass
+class CorrMeetTable:
+    """會議室長桌：淺木紋桌面、灰色厚桌邊、兩片灰色板腳＋中間擋板（照片 #27192、#23712、#24180，桌腳樣式看不清楚、推測）。"""
+
+    length: float = 2.4
+    width: float = 0.8
+    height: float = 0.75
+
+    def parts(self) -> list[Part]:
+        L, D, H = self.length, self.width, self.height
+        return [
+            ("croom_tabletop", bx(-L / 2, L / 2, H - 0.03, H, -D / 2, D / 2)),
+            ("croom_meet_grey", bx(-L / 2, L / 2, H - 0.07, H - 0.03, -D / 2 + 0.01, D / 2 - 0.01)),
+            ("croom_meet_grey", bx(-L / 2 + 0.08, -L / 2 + 0.12, 0, H - 0.07, -D / 2 + 0.06, D / 2 - 0.06)),
+            ("croom_meet_grey", bx(L / 2 - 0.12, L / 2 - 0.08, 0, H - 0.07, -D / 2 + 0.06, D / 2 - 0.06)),
+            ("croom_meet_grey", bx(-L / 2 + 0.12, L / 2 - 0.12, 0.3, H - 0.07, -0.015, 0.015)),
+        ]
+
+
+@dataclass
+class CorrMeetWindow:
+    """會議室後牆的窗：黑框、白色捲簾放下大半（照片 #27852、#27192）。貼牆，原點在牆面、窗下緣正下方地面，正面朝 +z。"""
+
+    width: float = 2.0
+    y0: float = 0.95
+    height: float = 1.25
+    blind: float = 0.7  # 捲簾放下的比例
+
+    def parts(self) -> list[Part]:
+        w, y0, h = self.width, self.y0, self.height
+        out: list[Part] = [("croom_meet_sky", bx(-w / 2, w / 2, y0, y0 + h, 0.0, 0.01))]
+        for a, b, c, d in ((-w / 2 - 0.04, w / 2 + 0.04, y0 - 0.04, y0), (-w / 2 - 0.04, w / 2 + 0.04, y0 + h, y0 + h + 0.04),
+                           (-w / 2 - 0.04, -w / 2, y0, y0 + h), (w / 2, w / 2 + 0.04, y0, y0 + h), (-0.02, 0.02, y0, y0 + h)):
+            out.append(("croom_frame", bx(a, b, c, d, 0.0, 0.04)))
+        out.append(("croom_meet_blind", bx(-w / 2, w / 2, y0 + h * (1 - self.blind), y0 + h, 0.04, 0.05)))
+        out.append(("croom_meet_blind", cylinder([-w / 2 - 0.02, y0 + h + 0.06, 0.06], [w / 2 + 0.02, y0 + h + 0.06, 0.06], 0.04, 12)))
+        return out
+
+
+@dataclass
+class CorrRoomPanel:
+    """掛牆薄板（電視、平板、木紋隔屏之類）：寬 width、高 height、厚 depth，底部離地 y0，材質 mat。原點在背面中間、地面上，往 +z 長厚度。"""
+
+    width: float = 1.0
+    height: float = 0.6
+    depth: float = 0.05
+    y0: float = 0.0
+    mat: str = "croom_tv"
+    screen: bool = False  # 正面再貼一片黑螢幕
+
+    def parts(self) -> list[Part]:
+        w, h, d, y0 = self.width, self.height, self.depth, self.y0
+        out: list[Part] = [(self.mat, bx(-w / 2, w / 2, y0, y0 + h, 0.0, d))]
+        if self.screen:
+            out.append(("croom_screen", bx(-w / 2 + 0.03, w / 2 - 0.03, y0 + 0.03, y0 + h - 0.03, d, d + 0.003)))
+        return out
+
+
+@dataclass
+class CorrFilmGlass:
+    """學習教室南牆的落地玻璃（照片 #21036、#21456、#20844）：黑框，玻璃左邊貼一圈階梯狀的黑色剪影膜、右邊一條底片狀黑條（上面一格格白方塊）；
+    上方補牆到天花板。原點在玻璃正面（教室那面）中間、地面上，正面朝 +z。"""
+
+    width: float = 1.25
+    height: float = 2.24
+    lintel: float = 3.0
+
+    def parts(self) -> list[Part]:
+        w, h = self.width, self.height
+        f = 0.05
+        out: list[Part] = [
+            ("glass", bx(-w / 2 + f, w / 2 - f, f, h - f, -0.035, -0.025)),
+            ("croom_frame", bx(-w / 2, w / 2, 0, f, -0.06, 0.0)),
+            ("croom_frame", bx(-w / 2, w / 2, h - f, h, -0.06, 0.0)),
+            ("croom_frame", bx(-w / 2, -w / 2 + f, 0, h, -0.06, 0.0)),
+            ("croom_frame", bx(w / 2 - f, w / 2, 0, h, -0.06, 0.0)),
+            ("croom_lintel", bx(-w / 2, w / 2, h, self.lintel, -0.12, 0.0)),
+        ]
+        # 左邊：階梯狀剪影（寬度一段段變）
+        xl = -w / 2 + f
+        steps = [(0.05, 0.35, 0.10), (0.35, 0.62, 0.22), (0.62, 0.95, 0.08), (0.95, 1.30, 0.18), (1.30, 1.62, 0.05), (1.62, 1.90, 0.20), (1.90, h - f, 0.12)]
+        for a, b, d in steps:
+            out.append(("croom_frame", bx(xl, xl + d, a, b, -0.024, -0.02)))
+        # 上緣也一段剪影
+        out.append(("croom_frame", bx(xl, w / 2 - f, h - f - 0.12, h - f, -0.024, -0.02)))
+        out.append(("croom_frame", bx(xl + 0.35, xl + 0.7, h - f - 0.25, h - f - 0.12, -0.024, -0.02)))
+        # 右邊：底片條
+        xr = w / 2 - f
+        out.append(("croom_frame", bx(xr - 0.14, xr, f, h - f, -0.024, -0.02)))
+        for y in np.arange(0.25, h - 0.3, 0.2):
+            out.append(("croom_film_hole", bx(xr - 0.10, xr - 0.04, y, y + 0.09, -0.02, -0.018)))
         return out
 
 

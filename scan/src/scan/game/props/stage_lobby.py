@@ -1,5 +1,5 @@
 """小舞台大廳（舞台以外）的物件：黑板角落（綠黑板＋三角旗＋常春藤、橘色楓樹、木箱＋白鴨玩偶、薰衣草盆栽、白籬笆盒）、
-包著電視的圓柱、灰色木條長椅、入口小房間（傘架、AED 箱、紅龍柱）。壁畫、海報用照片方塊（片段裡的 PhotoBox）。
+包著電視的圓柱、灰色木條長椅、入口小房間（傘架、AED 箱、小心地滑立牌、紅龍柱）。壁畫、海報用照片方塊（片段裡的 PhotoBox）。
 原點在物件正下方地面、正面朝 +z、單位公尺；材質前綴 slobby_。"""
 
 from __future__ import annotations
@@ -251,22 +251,24 @@ class StageLobbyFenceBox:
 
 @dataclass
 class StageLobbyTvColumn:
-    """大廳右側的落地圓柱：淺灰紫色細紋外皮、腳下深色踢腳圈，正面掛一台直立的黑色電視（照片 #16112、#4464、#14620）。
-    原點在圓柱中心；電視在 +z 側，tv_x 是電視沿 x 的偏移。"""
+    """大廳右側的落地圓柱：淺灰紫色細紋外皮、腳下一圈深色踢腳（高 8 cm，跟外皮貼齊、只凸出 2 mm），正面掛一台直立的黑色電視
+    （照片 #16112、#4464、#14620、#10720、#4584）。原點在圓柱中心；電視在 +z 側，tv_x 是電視沿 x 的偏移。
+    radius 0.545：掃描量 0.52，但牆線沿柱面繞的多邊形（walls.json）每段牆往兩端多長 6 cm，頂點凸到 0.542，外皮要蓋住它（不然牆的白色一條條穿出來）。"""
 
-    radius: float = 0.52
+    radius: float = 0.545
     height: float = 2.55
+    base_h: float = 0.08
     tv_w: float = 0.58
     tv_h: float = 0.96
     tv_y0: float = 1.36
-    tv_z: float = 0.55  # 電視正面離圓柱中心
+    tv_z: float = 0.575  # 電視正面離圓柱中心
     tv_x: float = 0.08
     tv_d: float = 0.06
 
     def parts(self) -> list[Part]:
-        r = self.radius
-        out: list[Part] = [("slobby_col", cylinder([0, 0, 0], [0, self.height, 0], r, 40)),
-                           ("slobby_col_base", cylinder([0, 0, 0], [0, 0.08, 0], r + 0.008, 40))]
+        r, n = self.radius, 64
+        out: list[Part] = [("slobby_col", cylinder([0, self.base_h, 0], [0, self.height, 0], r, n)),
+                           ("slobby_col_base", cylinder([0, 0, 0], [0, self.base_h, 0], r + 0.002, n))]
         zf = self.tv_z
         cx, cy = self.tv_x, self.tv_y0 + self.tv_h / 2
         out.append(("slobby_tv_frame", box([cx, cy, zf - self.tv_d / 2], [self.tv_w, self.tv_h, self.tv_d])))
@@ -356,41 +358,163 @@ class StageLobbyUmbrellaStand:
         return out
 
 
+def _heart(cx: float, cy: float, s: float, n: int = 24) -> list:
+    """心形輪廓（XY 平面），中心 (cx, cy)、寬約 2s。"""
+    t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+    x = 16 * np.sin(t) ** 3
+    y = 13 * np.cos(t) - 5 * np.cos(2 * t) - 2 * np.cos(3 * t) - np.cos(4 * t)
+    return [(cx + xx / 16 * s, cy + yy / 16 * s) for xx, yy in zip(x, y)]
+
+
 @dataclass
 class StageLobbyAed:
-    """落地 AED 箱：白色箱體＋底座，上半是透明窗、裡面一台黃色 AED，窗上緣紅色標頭（「自動體外心臟電擊去顫器」），
-    下半貼紅白操作說明；頂上放一個白色收納盒（粉紅色用品）。右側（+x）立一個黃色「小心地滑」牌、後面一支紅色滅火器（照片 #7552、#7540、#6748）。"""
+    """落地 AED 箱：白色箱體＋往前凸的底座；正面上方紅色標頭（白色心形 AED 標誌、兩行白字「自動體外心臟電擊去顫器」、黃色小貼紙）、
+    中段灰框玻璃門（門裡凹進去的灰色箱內坐著一台圓頂黃色 AED、白色心形標誌，窗內上緣、下緣各一條紅色字條，右邊門鎖）、
+    下段紅白操作說明海報（紅色標題帶、粉紅步驟圓圈、人像圖、底下一排黃色插圖）；頂上左前一顆紅色警報燈、後面一個白色收納籃（粉紅色生理用品）。
+    extras：右側（+x）靠牆一支紅色滅火器（照片 #7240、#7552、#7540、#6748、#7300）。
+    高度照錄影的投影量（這一角掃描地板比大廳高 8 cm，箱子連帶高了 8 cm，對照片才對得上）。"""
 
-    width: float = 0.40
-    depth: float = 0.24
-    height: float = 1.22
+    width: float = 0.38
+    depth: float = 0.25
+    height: float = 1.35
     extras: bool = True
 
     def parts(self) -> list[Part]:
         w, d, h = self.width, self.depth, self.height
         zf = d / 2
+        cav = 0.10  # 門窗後面的凹槽深
+        y0, y1 = 0.84, 1.13  # 門框上下緣
+        zi = zf - cav
+        sw = 0.02  # 凹槽左右的白邊
+        base = 0.12
         out: list[Part] = [
-            ("slobby_aed_white", box([0, 0.03, 0], [w + 0.06, 0.06, d + 0.06])),
-            ("slobby_aed_white", box([0, (0.06 + h) / 2, 0], [w, h - 0.06, d])),
-            ("slobby_aed_red", box([0, h - 0.07, zf + 0.004], [w - 0.04, 0.1, 0.008])),
-            ("slobby_aed_inner", box([0, 0.84, zf - 0.12], [w - 0.06, 0.42, 0.01])),
-            ("slobby_aed_yellow", box([0, 0.82, zf - 0.065], [w * 0.6, 0.32, 0.09])),
-            ("glass", box([0, 0.84, zf + 0.002], [w - 0.06, 0.42, 0.004])),
-            ("slobby_aed_sticker", box([0, 0.36, zf + 0.003], [w - 0.06, 0.48, 0.006])),
-            ("slobby_aed_red", box([0, 0.57, zf + 0.007], [w - 0.1, 0.05, 0.004])),
-            ("slobby_aed_white", box([0, h + 0.07, 0], [w - 0.04, 0.14, d - 0.04])),
-            ("slobby_pink", box([0.05, h + 0.17, 0.01], [0.16, 0.08, 0.12])),
+            ("slobby_aed_white", box([0, base / 2, 0.015], [w + 0.03, base, d + 0.03])),  # 底座（前面凸出）
+            ("slobby_aed_white", box([0, (base + h) / 2, -cav / 2], [w, h - base, d - cav])),  # 後半箱體
+            ("slobby_aed_white", box([0, (base + y0) / 2, zf - cav / 2], [w, y0 - base, cav])),  # 下段
+            ("slobby_aed_white", box([0, (y1 + h) / 2, zf - cav / 2], [w, h - y1, cav])),  # 上段
+            ("slobby_aed_dark", box([0, (y0 + y1) / 2, zi + 0.002], [w - 2 * sw, y1 - y0, 0.004])),  # 箱內背板
         ]
-        if self.extras:
-            x = w / 2 + 0.14
-            out.append(("slobby_ext_red", cylinder([x, 0, -0.03], [x, 0.42, -0.03], 0.065, 12)))
-            out.append(("black_metal", cylinder([x, 0.42, -0.03], [x, 0.5, -0.03], 0.02, 6)))
-            for s in (-1, 1):  # 黃色 A 字牌：兩片往外斜
-                pl = box([0, 0, 0], [0.28, 0.6, 0.015])
-                T = trimesh.transformations.rotation_matrix(s * 0.17, [1, 0, 0])
-                T[:3, 3] = [x, 0.3, 0.06 + s * 0.05]
-                pl.apply_transform(T)
-                out.append(("slobby_wetsign", pl))
+        for sx in (-1, 1):
+            out.append(("slobby_aed_white", box([sx * (w / 2 - sw / 2), (y0 + y1) / 2, zf - cav / 2], [sw, y1 - y0, cav])))
+        z1 = zf + 0.003  # 貼紙面
+        # 紅色標頭：左邊白色心形（中間紅）＋AED 字、右邊兩行白字、黃色小貼紙、底下一行英文小字
+        hy0, hy1 = 1.15, 1.325
+        out.append(("slobby_aed_red", box([0, (hy0 + hy1) / 2, zf + 0.0015], [w - 0.03, hy1 - hy0, 0.003])))
+        hx = -w / 2 + 0.06
+        out.append(("slobby_aed_white", _plate(_heart(hx, 1.215, 0.042), z1, 0.002)))
+        out.append(("slobby_aed_red", _plate(_heart(hx, 1.218, 0.03), z1 + 0.002, 0.001)))
+        out.append(("slobby_aed_white", _plate([(hx + 0.006, 1.245), (hx - 0.012, 1.212), (hx + 0.002, 1.212), (hx - 0.008, 1.188), (hx + 0.014, 1.222), (hx + 0.003, 1.222)], z1 + 0.003, 0.001)))  # 閃電
+        out.append(("slobby_aed_white", box([hx, 1.29, z1 + 0.001], [0.06, 0.022, 0.002])))  # AED 字
+        for row, (yy, n) in enumerate(((1.282, 6), (1.232, 5))):
+            for k in range(n):
+                out.append(("slobby_aed_white", box([-0.035 + k * 0.034, yy, z1 + 0.001], [0.026, 0.03, 0.002])))
+        out.append(("slobby_aed_white", box([0.045, 1.188, z1 + 0.001], [0.2, 0.008, 0.002])))
+        out.append(("slobby_aed_yellow", box([hx + 0.06, 1.205, z1 + 0.001], [0.035, 0.022, 0.002])))
+        # 灰色門框＋玻璃＋紅字條＋門鎖
+        fw, ft = 0.028, 0.012
+        for sx in (-1, 1):
+            out.append(("slobby_aed_frame", box([sx * (w / 2 - sw - fw / 2 + 0.008), (y0 + y1) / 2, zf + ft / 2], [fw, y1 - y0, ft])))
+        for yy in (y0 + fw / 2, y1 - fw / 2):
+            out.append(("slobby_aed_frame", box([0, yy, zf + ft / 2], [w - 2 * sw + 0.016, fw, ft])))
+        out.append(("glass", box([0, (y0 + y1) / 2, zf + 0.004], [w - 2 * sw - 2 * fw + 0.016, y1 - y0 - 2 * fw + 0.004, 0.004])))
+        out.append(("slobby_aed_red", box([0, y1 - fw - 0.015, zf - 0.004], [w * 0.55, 0.02, 0.004])))  # 窗內上緣紅字條
+        out.append(("slobby_aed_red", box([0, y0 + fw + 0.012, zf - 0.004], [w * 0.62, 0.016, 0.004])))  # 窗內下緣紅字條
+        out.append(("slobby_aed_frame", box([w / 2 - sw - fw / 2 + 0.008, (y0 + y1) / 2, zf + ft + 0.006], [0.012, 0.05, 0.012])))  # 門鎖
+        # 黃色 AED：下方方身＋圓頂，前面白色心形＋「AED」字
+        aw, ad, ab = 0.18, 0.07, y0 + fw + 0.03
+        ac = 1.0  # 圓頂圓心高
+        za = zi + 0.004 + ad / 2
+        out.append(("slobby_aed_yellow", box([0, (ab + ac) / 2, za], [aw, ac - ab, ad])))
+        out.append(("slobby_aed_yellow", cylinder([0, ac, za - ad / 2], [0, ac, za + ad / 2], aw / 2, 20)))
+        out.append(("slobby_aed_white", _plate(_heart(0, ac + 0.005, 0.04), za + ad / 2, 0.003)))
+        out.append(("slobby_aed_yellow", _plate(_heart(0, ac + 0.008, 0.027), za + ad / 2 + 0.003, 0.002)))  # 心形中空（白邊）
+        out.append(("slobby_aed_white", box([0, ac - 0.06, za + ad / 2 + 0.0015], [0.06, 0.018, 0.003])))  # AED 字
+        # 操作說明海報：淡色底、紅色標題帶、粉紅步驟圓圈、人像、黃色插圖
+        py0, py1 = 0.15, 0.80
+        out.append(("slobby_aed_poster", box([0, (py0 + py1) / 2, zf + 0.0015], [w - 0.03, py1 - py0, 0.003])))
+        out.append(("slobby_aed_red", box([0, py1 - 0.035, z1 + 0.001], [w - 0.03, 0.06, 0.002])))
+        for k in range(4):
+            out.append(("slobby_aed_white", box([-0.12 + k * 0.035, py1 - 0.035, z1 + 0.0025], [0.026, 0.026, 0.001])))
+        xs = np.linspace(-w / 2 + 0.06, w / 2 - 0.06, 4)
+        for x in xs:
+            out.append(("slobby_aed_red", cylinder([x, 0.68, z1], [x, 0.68, z1 + 0.002], 0.016, 12)))
+            for yy in (0.56, 0.44):
+                out.append(("slobby_aed_skin", _plate(_heart(x, yy + 0.03, 0.012, 10), z1, 0.002)))  # 人像頭
+                out.append(("slobby_aed_figure", box([x, yy, z1 + 0.001], [0.04, 0.04, 0.002])))
+            out.append(("slobby_aed_yellow", box([x, 0.26, z1 + 0.001], [0.06, 0.07, 0.002])))
+        out.append(("slobby_aed_red", box([0, 0.2, z1 + 0.001], [w - 0.05, 0.006, 0.002])))
+        # 頂上：紅色警報燈（左前）＋白色收納籃（粉紅用品）
+        out.append(("slobby_aed_red", box([-w / 2 + 0.08, h + 0.03, zf - 0.05], [0.11, 0.06, 0.07])))
+        out.append(("slobby_aed_red", cylinder([-w / 2 + 0.08, h + 0.06, zf - 0.05], [-w / 2 + 0.08, h + 0.075, zf - 0.05], 0.022, 10)))
+        bw, bd, bh = w - 0.04, d - 0.1, 0.11
+        bx, bz = 0.03, -0.04
+        out.append(("slobby_aed_white", box([bx, h + 0.006, bz], [bw, 0.012, bd])))
+        for sx in (-1, 1):
+            out.append(("slobby_aed_white", box([bx + sx * (bw / 2 - 0.006), h + bh / 2, bz], [0.012, bh, bd])))
+        for sz in (-1, 1):
+            out.append(("slobby_aed_white", box([bx, h + bh / 2, bz + sz * (bd / 2 - 0.006)], [bw, bh, 0.012])))
+        for k, (dx, dy) in enumerate(((-0.09, 0.02), (-0.02, 0.04), (0.05, 0.01), (0.1, 0.03))):
+            out.append(("slobby_pink" if k % 2 == 0 else "slobby_pink2", box([bx + dx, h + bh - 0.03 + dy / 2, bz + 0.01 * k - 0.015], [0.065, 0.09 + dy, 0.03])))
+        if self.extras:  # 滅火器：靠牆、在箱子右側（+x）
+            x, z = w / 2 + 0.08, -d / 2 + 0.08
+            out.append(("slobby_ext_red", cylinder([x, 0, z], [x, 0.42, z], 0.07, 14)))
+            out.append(("slobby_ext_red", _blob([x, 0.42, z], 0.07, 1, 0.5, 1, 1)))
+            out.append(("black_metal", cylinder([x, 0.44, z], [x, 0.52, z], 0.018, 8)))
+            out.append(("slobby_metal", box([x, 0.53, z + 0.02], [0.03, 0.02, 0.1])))  # 握把
+            out.append(("black_metal", cylinder([x + 0.02, 0.5, z - 0.03], [x + 0.06, 0.58, z - 0.05], 0.012, 6)))  # 皮管：從瓶頭繞到瓶身後面往下
+            out.append(("black_metal", cylinder([x + 0.06, 0.58, z - 0.05], [x + 0.05, 0.2, z - 0.07], 0.012, 6)))
+        return out
+
+
+@dataclass
+class StageLobbyWetFloorSign:
+    """黃色「小心地滑」A 字立牌：兩片黃色塑膠板在頂端鉸接、下緣張開立在地上，頂端有提把開口；
+    兩面都有黑框警告三角形（滑倒小人）和黑色字條（照片 #7552、#7300 收在 AED 旁）。正面朝 +z，寬沿 x。"""
+
+    width: float = 0.30
+    height: float = 0.62
+    spread: float = 0.26  # 兩片腳張開的前後距離
+
+    def parts(self) -> list[Part]:
+        w, h, sp = self.width, self.height, self.spread
+        t = 0.012
+        ang = np.arctan2(sp / 2, h)
+        L = np.hypot(h, sp / 2)
+        out: list[Part] = []
+        for s in (1, -1):  # s=1 正面（+z）那片
+            pl: list[Part] = []
+            # 板子：外框＋中間實心，頂端留提把開口
+            from shapely.geometry import Polygon
+            outer = [(-w / 2, 0), (w / 2, 0), (w / 2, L - 0.03), (w / 2 - 0.03, L), (-w / 2 + 0.03, L), (-w / 2, L - 0.03)]
+            hole = [(-0.06, L - 0.075), (0.06, L - 0.075), (0.06, L - 0.04), (-0.06, L - 0.04)]
+            m = trimesh.creation.extrude_polygon(Polygon(outer, [hole]), t)
+            pl.append(("slobby_wetsign", m))
+            zf = t
+            # 黑框警告三角形＋裡面黃色、滑倒小人
+            cy, r = L * 0.58, 0.1
+            tri = lambda rr, yy: [(0, yy + rr), (-rr * 0.94, yy - rr * 0.6), (rr * 0.94, yy - rr * 0.6)]
+            pl.append(("black_metal", _plate(tri(r, cy), zf, 0.002)))
+            pl.append(("slobby_wetsign", _plate(tri(r * 0.72, cy - 0.01), zf + 0.002, 0.002)))
+            zz = zf + 0.004
+            pl.append(("black_metal", cylinder([0.012, cy + 0.035, zz], [0.012, cy + 0.035, zz + 0.002], 0.011, 8)))  # 頭
+            pl.append(("black_metal", _plate([(0.004, cy + 0.024), (0.014, cy + 0.018), (-0.006, cy - 0.022), (-0.016, cy - 0.016)], zz, 0.002)))  # 身體往後倒
+            pl.append(("black_metal", _plate([(-0.012, cy - 0.022), (-0.004, cy - 0.022), (0.03, cy - 0.005), (0.026, cy + 0.002)], zz, 0.002)))  # 踢起的腳
+            pl.append(("black_metal", _plate([(-0.014, cy - 0.02), (-0.006, cy - 0.022), (-0.03, cy - 0.055), (-0.038, cy - 0.052)], zz, 0.002)))  # 撐地的腳
+            pl.append(("black_metal", box([0, cy - 0.06, zz + 0.001], [0.12, 0.006, 0.002])))  # 地面線
+            # 黑色字條（小心地滑）＋上方 CAUTION 黑帶
+            for k in range(4):
+                pl.append(("black_metal", box([-0.075 + k * 0.05, L * 0.3, zf + 0.001], [0.038, 0.045, 0.002])))
+            pl.append(("black_metal", box([0, L * 0.82, zf + 0.001], [w - 0.06, 0.035, 0.002])))
+            # 板子在自己的座標：底邊在 y=0、正面朝 +z；轉成往後仰 ang、腳放在 z = s*sp/2
+            T = trimesh.transformations.rotation_matrix(s * -ang, [1, 0, 0]) if s == 1 else trimesh.transformations.rotation_matrix(np.pi, [0, 1, 0]) @ trimesh.transformations.rotation_matrix(-ang, [1, 0, 0])
+            for mat, mm in pl:
+                mm = mm.copy()
+                mm.apply_translation([0, 0, -t])  # 背面貼 z=0 → 正面在 z=0
+                mm.apply_transform(T)
+                mm.apply_translation([0, 0, s * sp / 2])
+                out.append((mat, mm))
+        for sx in (-1, 1):  # 頂端鉸鏈
+            out.append(("slobby_wetsign_dark", cylinder([sx * (w / 2 - 0.02), h - 0.005, -0.012], [sx * (w / 2 - 0.02), h - 0.005, 0.012], 0.008, 8)))
         return out
 
 

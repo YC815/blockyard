@@ -66,6 +66,7 @@ def load_spec(path: Path) -> dict:
     remove_ids 列的 id 從清單拿掉，override_types 直接換掉同名類型的定義，walls／wall_holes（手寫牆線）蓋過清單的。
     一件物件一個片段檔，好幾個人可以同時寫不同物件。"""
     spec = json.loads(path.read_text())
+    drop = set()
     for pat in spec.get("includes", []):
         for f in sorted(path.parent.glob(pat)):
             part = json.loads(f.read_text())
@@ -77,8 +78,9 @@ def load_spec(path: Path) -> dict:
                 spec[key] = spec.get(key, []) + part.get(key, [])
             spec.update({k: part[k] for k in ("walls", "wall_holes") if k in part})
             spec["types"].update(part.get("override_types", {}))  # 換掉既有類型的定義（自主教室的椅子換成精修版）
-            drop = set(part.get("remove_ids", []))  # 片段做好的真物件取代主清單的佔位（照片方塊、推測的檯面）
-            spec["items"] = [it for it in spec["items"] if it.get("id") not in drop]
+            drop |= set(part.get("remove_ids", []))  # 片段做好的真物件取代主清單的佔位（照片方塊、推測的檯面）
+    # 全部合完才拿掉：檔名排在前面的片段也能拿掉後面片段的物件
+    spec["items"] = [it for it in spec.get("items", []) if it.get("id") not in drop]
     return spec
 
 
@@ -685,7 +687,11 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     col = P.collision()
     col.export(out / "collision.glb")
     lo, hi = col.bounds
-    # 燈：每 2.5 m 一盞，離天花板 0.5 m
+    # 燈：每 2.5 m 一盞，離「那裡的」天花板 0.5 m（照最高天花板放，降板會在燈上面、背光變黑）
+    def light_h(x, z):
+        hs = [h for _, g, h in ceils if g.contains(Point(x, z))]
+        return (min(hs) if hs else top) - 0.5
+
     uv = to_room(L.outline, L.yaw_deg)
     if multi:
         from shapely import affinity
@@ -703,7 +709,7 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
         "version": 1, "name": spec.get("name", out.parent.name), "up": "+Y", "unit": "m",
         "render": "scene.glb", "collision": "collision.glb", "shading": "lit",
         "source": f"{seg_dir.parent.name}/{seg_dir.name}",  # 用哪個掃描做的（專案裡的 段/<名> 或 場景/<名>），UI 切換掃描版用
-        "lights": [[round(float(x), 3), round(L.floor_y + top - 0.5, 3), round(float(z), 3)] for x, z in lights],
+        "lights": [[round(float(x), 3), round(L.floor_y + light_h(x, z), 3), round(float(z), 3)] for x, z in lights],
         "spawn": {"position": [round(float(center[0]), 3), round(L.floor_y + 1.5, 3), round(float(center[1]), 3)], "yaw": 0.0},
         "bounds": {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]},
         "tiles": [],

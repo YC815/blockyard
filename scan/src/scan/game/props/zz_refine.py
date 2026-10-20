@@ -1,4 +1,4 @@
-"""自主教室家具精修版（取代 furniture.py 的方塊造型，清單用 override_types 換類型）＋房間裡還沒做的東西（垃圾桶、投影機、冷氣、懸吊雲板）。
+"""自主教室家具精修版（取代 furniture.py 的方塊造型，清單用 override_types 換類型）＋房間裡還沒做的東西（投影機、冷氣、懸吊雲板）。
 原點在物件正下方地面、正面朝 +z、單位公尺。曲面（殼椅、高腳椅殼、燈罩）用網格面＋厚度做，不是方塊。"""
 
 from __future__ import annotations
@@ -50,16 +50,6 @@ def panel_yz(z0: float, z1: float, y0: float, y1: float, thick: float, x: float 
             pts.append((zc, y1))
     P = np.array([[x + s * thick / 2, y, z] for z, y in pts for s in (-1, 1)])
     return trimesh.convex.convex_hull(P)
-
-
-def rounded_box(w: float, d: float, y0: float, y1: float, r: float, shrink: float = 0.0, n: int = 6) -> trimesh.Trimesh:
-    """圓角長方柱（垃圾桶）：俯視 w×d、四角半徑 r，底部往內縮 shrink。"""
-    pts = []
-    for y, s in ((y0, shrink), (y1, 0.0)):
-        for cx, cz, a0 in ((1, 1, 0), (-1, 1, 90), (-1, -1, 180), (1, -1, 270)):
-            for a in np.radians(np.linspace(a0, a0 + 90, n)):
-                pts.append([cx * (w / 2 - r - s) + r * np.cos(a), y, cz * (d / 2 - r - s) + r * np.sin(a)])
-    return trimesh.convex.convex_hull(np.array(pts))
 
 
 def sheet(P: np.ndarray, thick: np.ndarray, N: np.ndarray) -> trimesh.Trimesh:
@@ -334,27 +324,6 @@ class ZzPendant:
 
 
 # ---------- 新物件 ----------
-
-@dataclass
-class ZzTrashCan:
-    """不鏽鋼垃圾桶（照片 #276、#6086、#6564、#6396）：香檳金拉絲金屬的圓角方桶，底部微收、底下一圈深色底座，
-    桶頂深灰色上蓋（中間一圈格柵）。scanbox：約 0.30×0.27，高 0.75。"""
-
-    width: float = 0.30
-    depth: float = 0.27
-    height: float = 0.75
-
-    def parts(self) -> list[Part]:
-        w, d, h = self.width, self.depth, self.height
-        out: list[Part] = [
-            ("zz_can_lid", rounded_box(w - 0.02, d - 0.02, 0.0, 0.02, 0.05)),
-            ("zz_can", rounded_box(w, d, 0.02, h - 0.03, 0.06, shrink=0.012)),
-            ("zz_can_lid", rounded_box(w - 0.004, d - 0.004, h - 0.03, h, 0.058)),
-        ]
-        for k in np.linspace(-1, 1, 7):  # 上蓋格柵（淺色細條）
-            out.append(("zz_can", box([k * (w / 2 - 0.07), h + 0.002, 0], [0.008, 0.004, d - 0.1])))
-        return out
-
 
 @dataclass
 class ZzProjector:

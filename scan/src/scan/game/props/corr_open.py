@@ -1,5 +1,5 @@
 """走廊右段：開放教室（白色拼接大圓桌、黑色網椅、講桌、掃地機器人基座）、長高桌區（木紋長高桌、棕色皮革高腳椅、黑色錐形吊燈）、
-走廊末端木地板區（拱形書櫃、放乾燥花的矮櫃、黑色自助機）。
+走廊末端木地板區（拱形書櫃、放乾燥花的矮櫃、飲水機）。
 原點在物件正下方地面、正面朝 +z、單位公尺。材質名都以 copen_ 開頭（顏色寫在片段 colors）。"""
 
 from __future__ import annotations
@@ -375,24 +375,55 @@ class CorrOpenCabinet:
 
 
 @dataclass
-class CorrOpenKiosk:
-    """矮櫃旁的黑色自助機（照片 #15552）：黑色直立機身，頂上一塊朝前斜的小螢幕。scanbox 量約 0.32×0.25 m、高 1.35 m。正面朝 +z。"""
+class CorrOpenWaterDispenser:
+    """飲水機：矮櫃左邊的黑色落地型冰溫熱飲水機（照片 #15548、#15560、#15530）。下半是黑色櫃身，櫃頂前半是灰色格柵接水盤；
+    後半往上是較窄的機頭塔，機頭往前凸出蓋住出水區，底下三支出水口（冰、溫、熱），機頭正面三顆彩色按鍵、上方彩色標示面板＋小螢幕，
+    出水區背板貼紅色警告貼紙。scanbox 機身前緣 v 3.82、u 28.0–28.32，接水盤高約 0.85，頂約 1.42。正面朝 +z。"""
 
     width: float = 0.32
-    depth: float = 0.28
-    height: float = 1.20
+    depth: float = 0.42
+    height: float = 1.42
+    cab_h: float = 0.85  # 下櫃（接水盤）高
+    head_y0: float = 1.06  # 機頭下緣（出水區上緣）
+    head_front: float = 0.17  # 機頭前緣（本地 z）
 
     def parts(self) -> list[Part]:
-        w, d, h = self.width, self.depth, self.height
-        out: list[Part] = [("copen_black", bx(-w / 2, w / 2, 0, h, -d / 2, d / 2))]
-        scr = bx(-w / 2 + 0.02, w / 2 - 0.02, 0, 0.17, -0.02, 0.0)
-        T = trimesh.transformations.rotation_matrix(-0.35, [1, 0, 0])
-        T[:3, 3] = [0, h, d / 2 - 0.02]
-        scr.apply_transform(T)
-        out.append(("copen_black", scr))
-        s2 = bx(-w / 2 + 0.04, w / 2 - 0.04, 0.02, 0.15, 0.0, 0.004)
-        s2.apply_transform(T)
-        out.append(("lamp_glow", s2))
+        w, d, h, ch = self.width, self.depth, self.height, self.cab_h
+        zf, zb = d / 2, -d / 2
+        out: list[Part] = []
+        # 下櫃：微內縮的踢腳＋櫃身，正面一條門縫
+        out.append(("copen_black", bx(-w / 2 + 0.015, w / 2 - 0.015, 0, 0.05, zb + 0.01, zf - 0.02)))
+        out.append(("copen_black", bx(-w / 2, w / 2, 0.05, ch, zb, zf)))
+        out.append(("copenDisp_seam", bx(-w / 2 + 0.03, w / 2 - 0.03, 0.12, 0.122, zf, zf + 0.003)))
+        out.append(("copenDisp_seam", bx(-0.001, 0.001, 0.12, ch - 0.06, zf, zf + 0.003)))
+        # 接水盤：櫃頂前半的灰色淺盤＋格柵條
+        tz0, tz1 = -0.02, zf - 0.015
+        out.append(("copenDisp_tray", bx(-w / 2 + 0.015, w / 2 - 0.015, ch, ch + 0.02, tz0, tz1)))
+        for x in np.linspace(-w / 2 + 0.04, w / 2 - 0.04, 7):
+            out.append(("copenDisp_grille", bx(x - 0.006, x + 0.006, ch + 0.02, ch + 0.026, tz0 + 0.015, tz1 - 0.015)))
+        # 機頭塔：櫃頂後半往上
+        out.append(("copen_black", bx(-w / 2 + 0.01, w / 2 - 0.01, ch, h - 0.02, zb + 0.01, tz0)))
+        # 機頭：往前凸出蓋住出水區
+        hf = self.head_front
+        out.append(("copen_black", bx(-w / 2 + 0.01, w / 2 - 0.01, self.head_y0, h - 0.02, tz0, hf)))
+        out.append(("copenDisp_top", bx(-w / 2 + 0.005, w / 2 - 0.005, h - 0.02, h, zb + 0.005, hf + 0.005)))
+        # 出水口：三支（冰藍、溫白、熱紅），銀色管＋顏色環
+        for x, col in ((-0.085, "copenDisp_blue"), (0.0, "copenDisp_white"), (0.085, "copenDisp_red")):
+            out.append(("copenDisp_metal", cylinder([x, self.head_y0, hf - 0.06], [x, self.head_y0 - 0.045, hf - 0.06], 0.011, 10)))
+            out.append((col, cylinder([x, self.head_y0 - 0.002, hf - 0.06], [x, self.head_y0 - 0.012, hf - 0.06], 0.016, 10)))
+        # 出水區背板的紅色警告貼紙（小心燙口）
+        out.append(("copenDisp_red", bx(-0.07, 0.07, ch + 0.07, ch + 0.15, tz0, tz0 + 0.003)))
+        out.append(("copenDisp_white", bx(-0.05, 0.05, ch + 0.09, ch + 0.11, tz0 + 0.003, tz0 + 0.005)))
+        # 機頭正面：按鍵列（藍、白、紅）＋上方面板（彩色標示、小螢幕）
+        fz = hf
+        for x, col in ((-0.085, "copenDisp_blue"), (0.0, "copenDisp_white"), (0.085, "copenDisp_red")):
+            out.append((col, bx(x - 0.03, x + 0.03, self.head_y0 + 0.05, self.head_y0 + 0.09, fz, fz + 0.008)))
+            out.append(("copenDisp_seam", bx(x - 0.022, x + 0.022, self.head_y0 + 0.11, self.head_y0 + 0.118, fz, fz + 0.004)))
+        py0 = self.head_y0 + 0.15
+        out.append(("copenDisp_panel", bx(-w / 2 + 0.03, w / 2 - 0.03, py0, h - 0.05, fz, fz + 0.004)))
+        out.append(("copenDisp_pink", bx(0.02, w / 2 - 0.045, py0 + 0.03, h - 0.08, fz + 0.004, fz + 0.007)))
+        out.append(("copenDisp_blue", bx(-w / 2 + 0.045, -0.02, py0 + 0.03, py0 + 0.10, fz + 0.004, fz + 0.007)))
+        out.append(("lamp_glow", bx(-w / 2 + 0.045, -0.02, py0 + 0.12, h - 0.08, fz + 0.004, fz + 0.007)))
         return out
 
 

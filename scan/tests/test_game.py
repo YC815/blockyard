@@ -183,6 +183,9 @@ def test_load_spec_merges_part_files_and_removes_placeholders(tmp_path):
     spec = load_spec(tmp_path / "i.json")
     assert [it["id"] for it in spec["items"]] == ["keep", "laser_real"]
     assert spec["colors"]["a"]["srgb"] == [1, 0, 0] and "b" in spec["colors"] and "laser" in spec["types"]
+    # 檔名排前面的片段也能拿掉後面片段的物件
+    (tmp_path / "parts" / "a_fix.json").write_text(json.dumps({"remove_ids": ["laser_real"]}))
+    assert [it["id"] for it in load_spec(tmp_path / "i.json")["items"]] == ["keep"]
 
 
 def test_ceiling_zones_override_measured_heights():
