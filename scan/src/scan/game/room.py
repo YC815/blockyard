@@ -35,6 +35,13 @@ def kind_label(kind: str) -> str:
     return re.split(r"[：:。（(\n，,]", doc)[0].strip()
 
 
+def fit_output(spec: dict) -> dict:
+    """寫成 instances.fit.json 的樣子：片段已經合進來，不留 includes（當模組讀時會再合一次、家具變兩份）；types 帶檢視器顯示的中文名 label。"""
+    out = {k: v for k, v in spec.items() if k != "includes"}
+    out["types"] = {k: dict(t, label=t.get("label") or kind_label(t["kind"])) for k, t in spec["types"].items()}
+    return out
+
+
 def not_fitted(spec: dict, it: dict) -> bool:
     """不擬合的類別：NOT_FITTED，或類別自己宣告 no_fit = True（props 裡的吊燈、吊頂物件）。"""
     kind = spec["types"][it["type"]]["kind"]
@@ -149,7 +156,7 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
 
         region = Polygon(ms["region"])
         for t, d in ms["types"].items():
-            out["types"][f"{name}/{t}"] = d
+            out["types"][f"{name}/{t}"] = {k: v for k, v in d.items() if k != "label"}  # label 是 fit.json 給檢視器的，不是家具參數
         for it in ms["items"]:
             it = dict(it, type=f"{name}/{it['type']}", rot=round(float(it["rot"] + yaw0 - turn - L.yaw_deg), 2),
                       axis=round(float(it.get("axis", 0.0) + yaw0 - turn - L.yaw_deg), 3))  # 模組的房間方向在場景座標裡轉了多少（整理用）
@@ -240,7 +247,6 @@ def build_furniture(L: Layout, spec: dict) -> list:
     for it in spec["items"]:
         t = dict(spec["types"][it["type"]])
         cls = KINDS[t.pop("kind")]
-        t.pop("label", None)  # 給檢視器看的中文名，不是家具參數（instances.fit.json 當模組時會帶進來）
         t.update({k: it[k] for k in FURNITURE_ARGS if k in it})
         if cls is F.PhotoBox:
             t["key"] = f"photo_{it['id']}"
@@ -643,9 +649,7 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     spec = fit_items(L, spec, spts, progress)
     spec = tidy(fit_items(L, add_seats(L, spec, spts, snrm, progress), spts, progress))
     spec["frame"] = {"yaw_deg": L.yaw_deg, "floor_y": L.floor_y}  # 房間座標的定義：合併場景把這份當模組時用
-    for t in spec["types"].values():
-        t.setdefault("label", kind_label(t["kind"]))  # 檢視器顯示的中文名
-    (out.parent / "instances.fit.json").write_text(json.dumps(spec, ensure_ascii=False, indent=1))
+    (out.parent / "instances.fit.json").write_text(json.dumps(fit_output(spec), ensure_ascii=False, indent=1))
 
     P = Parts()
     ceils = ceiling_pieces(L, spec)
