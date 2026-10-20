@@ -18,10 +18,11 @@ def _project(K, T_wc, P):
     return u, v, z
 
 
-def plane_patch(frames, center, e1, e2, size: float, px: int = 512, max_dist: float = 2.6, top: int = 40, size_v: float | None = None, px_v: int | None = None):
+def plane_patch(frames, center, e1, e2, size: float, px: int = 512, max_dist: float = 2.6, top: int = 40, size_v: float | None = None, px_v: int | None = None,
+                tol: float | None = None):
     """平面上以 center 為中心、沿 e1（影像右）size 公尺、e2（影像下）size_v 公尺（預設同 size）的長方形，正射截成 px_v×px（BGR）。
     平面的正面是 e1 × e2 的反方向（相機要從那一側看）。挑：整塊在畫面內、距離 max_dist 內、九個點深度吻合（沒被擋住）、
-    越正對越好、越清楚越好。回傳 (影像, 分數)；找不到回 (None, 0)。"""
+    越正對越好、越清楚越好。tol：深度吻合的容許（公尺），預設依距離。回傳 (影像, 分數)；找不到回 (None, 0)。"""
     e1, e2 = np.asarray(e1, float), np.asarray(e2, float)
     size_v = size if size_v is None else size_v
     px_v = px if px_v is None else px_v
@@ -51,7 +52,7 @@ def plane_patch(frames, center, e1, e2, size: float, px: int = 512, max_dist: fl
         depth = seg.aligner(seg.reader.depth(row.idx)) / 1000.0
         dh, dw = depth.shape
         d = depth[np.clip(v.astype(int), 0, dh - 1), np.clip(u.astype(int), 0, dw - 1)]
-        if not np.all((d > 0) & (np.abs(d - z) < 0.05 + 0.02 * z)):
+        if not np.all((d > 0) & (np.abs(d - z) < (0.05 + 0.02 * z if tol is None else tol))):  # tol：書櫃這種東西在平面前面凸出一截的放寬
             continue
         img = undistort(seg.reader.color(row.idx), seg.maps)
         sharp = cv2.Laplacian(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()

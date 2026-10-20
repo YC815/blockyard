@@ -20,8 +20,8 @@ from scan.game.mesh import Mat, Parts, slab_geom, wall, wall_segments
 
 KINDS = {"DiningTable": F.DiningTable, "ShellChair": F.ShellChair, "BarTable": F.BarTable, "Carrel": F.Carrel, "BarStool": F.BarStool,
          "Banquette": F.Banquette, "Pendant": F.Pendant, "WallBoard": F.WallBoard, "PhotoBox": F.PhotoBox, "Workbench": F.Workbench,
-         "MetalStool": F.MetalStool, "Counter": F.Counter}
-NOT_FITTED = {"Pendant", "WallBoard"}  # 不用掃描點擬合：吊燈掃描量不到，白板直接貼牆
+         "MetalStool": F.MetalStool, "Counter": F.Counter, "GlassWall": F.GlassWall, "Block": F.Block, "RoundTable": F.RoundTable}
+NOT_FITTED = {"Pendant", "WallBoard", "GlassWall"}  # 不用掃描點擬合：吊燈掃描量不到，白板直接貼牆
 FURNITURE_ARGS = {"length", "width", "depth", "height", "y0", "seats", "mat", "top", "body"}  # 個別項目可以覆蓋的尺寸、材質
 ABSENT_CM = 10.0  # 推測的家具擬合後，表面離掃描點的中位距離（單向）還超過這麼多，判定那裡沒有東西
 
@@ -97,7 +97,7 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
         out["wall_zones"].append(zone(dict(whole, **({"srgb": wall_c["srgb"], "from": wall_c.get("from", "")} if wall_c else {})), f"{name}/wall"))
         out["floor_zones"].append(zone(dict(whole, **({"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor"))
         for k, c in ms.get("colors", {}).items():
-            if k != "wall":
+            if k != "wall" and not k.startswith("ceiling"):  # 天花板是整個場景一起的，模組的不往上帶
                 out["colors"].setdefault(k, c)
     return out
 
@@ -121,6 +121,15 @@ def snap_to_wall(L: Layout, x: float, z: float) -> tuple[float, float, float]:
     return float(q[0]), float(q[1]), float(np.arctan2(n[0], n[1]))
 
 
+def placement(L: Layout, it: dict, cls, depth: float = 0.0) -> tuple[float, float, float]:
+    """(x, z, place() 的 yaw)。貼牆的（類別 on_wall 或清單 "wall": true）貼到最近的牆上；有厚度的往房間裡推半個厚度（中心在家具中間的，例如照片方塊）。"""
+    x, z, yaw = item_world(L, it)
+    if getattr(cls, "on_wall", False) or it.get("wall"):
+        x, z, yaw = snap_to_wall(L, x, z)
+        x, z = x + np.sin(yaw) * depth / 2, z + np.cos(yaw) * depth / 2
+    return x, z, yaw
+
+
 def build_furniture(L: Layout, spec: dict) -> list:
     out = []
     for it in spec["items"]:
@@ -129,10 +138,9 @@ def build_furniture(L: Layout, spec: dict) -> list:
         t.update({k: it[k] for k in FURNITURE_ARGS if k in it})
         if cls is F.PhotoBox:
             t["key"] = f"photo_{it['id']}"
-        x, z, yaw = item_world(L, it)
-        if getattr(cls, "on_wall", False) or it.get("wall"):
-            x, z, yaw = snap_to_wall(L, x, z)
-        out.append((it, F.place(cls(**t).parts(), x, z, yaw, L.floor_y)))
+        obj = cls(**t)
+        x, z, yaw = placement(L, it, cls, getattr(obj, "depth", 0.0) if cls is F.PhotoBox else 0.0)
+        out.append((it, F.place(obj.parts(), x, z, yaw, L.floor_y)))
     return out
 
 
@@ -333,6 +341,7 @@ def wall_texture(L: Layout, frames, tex_dir: Path, progress=print):
 def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floor_nrm, parts: Parts, lookup, progress=print) -> dict[str, Mat]:
     tex_dir.mkdir(parents=True, exist_ok=True)
     mats = {"black_metal": Mat((0.02, 0.02, 0.02), roughness=0.45, metallic=0.7), "gold": Mat((0.75, 0.55, 0.2), roughness=0.3, metallic=1.0),
+            "glass": Mat((0.75, 0.85, 0.85), roughness=0.05, alpha=0.18),
             "lamp_glow": Mat((1.0, 1.0, 1.0), emissive=(1.0, 0.95, 0.85))}
 
     def patch(name, center_xz, y, size, tile):
@@ -340,7 +349,7 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
         if img is None:
             progress(f"材質 {name}：找不到合適的照片，用顏色")
             return None
-        p = tex_dir / f"{name}.jpg"
+        p = tex_dir / f"{name.replace('/', '_')}.jpg"
         cv2.imwrite(str(p), tileable(img), [cv2.IMWRITE_JPEG_QUALITY, 90])
         progress(f"材質 {name}：從照片截 {size} m 見方（分數 {score:.0f}）")
         return Mat((1.0, 1.0, 1.0), texture=p, tile=tile)
@@ -361,8 +370,9 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
     g = g[ok]
     free = np.asarray(spec["floor_patch"], float) if "floor_patch" in spec else g[np.argmax(np.min(np.linalg.norm(g[:, None] - occupied[None], axis=2), 1))]
     mats["floor"] = patch("floor", to_world(free, L.yaw_deg), L.floor_y, 0.8, 0.8) or Mat((0.7, 0.68, 0.64))
-    tables = items("table")
-    mats["wood"] = (patch("wood", item_world(L, tables[0])[:2], L.floor_y + spec["types"]["table"]["height"], 0.5, 0.5) if tables else None) or Mat((0.72, 0.56, 0.38))
+    tables = [it for it in spec["items"] if spec["types"][it["type"]]["kind"] == "DiningTable"]  # 木紋從第一張餐桌的桌面截（合併場景的類型名有模組前綴）
+    th = spec["types"][tables[0]["type"]].get("height", 0.74) if tables else 0.0
+    mats["wood"] = (patch("wood", item_world(L, tables[0])[:2], L.floor_y + th, 0.5, 0.5) if tables else None) or Mat((0.72, 0.56, 0.38))
 
     # 分區：清單指定從照片截一塊（patch）或指定顏色（srgb）；都沒有就跟一般地板／牆一樣
     for kind, zones in (("floor", spec.get("floor_zones", [])), ("wall", spec.get("wall_zones", []))):
@@ -374,10 +384,10 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
                     m = patch(name, to_world(np.array(z["patch"][:2]), L.yaw_deg), L.floor_y, size, size)
                 else:
                     c, e1, e2 = wall_patch_frame(L, *z["patch"][:3])
-                    img, score = plane_patch(frames, c, e1, e2, size)
+                    img, score = plane_patch(frames, c, e1, e2, size, tol=z.get("depth_tol"))
                     m = None
                     if img is not None:
-                        pth = tex_dir / f"{name}.jpg"
+                        pth = tex_dir / f"{name.replace('/', '_')}.jpg"
                         cv2.imwrite(str(pth), tileable(img), [cv2.IMWRITE_JPEG_QUALITY, 90])
                         progress(f"材質 {name}：從照片截牆面 {size} m 見方（分數 {score:.0f}）")
                         m = Mat((1.0, 1.0, 1.0), texture=pth, tile=size)
@@ -395,9 +405,7 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
         t.pop("kind")
         t.update({k: it[k] for k in FURNITURE_ARGS if k in it})
         pb = F.PhotoBox(**t, key=f"photo_{it['id']}")
-        x, z, yaw = item_world(L, it)
-        if it.get("wall"):
-            x, z, yaw = snap_to_wall(L, x, z)
+        x, z, yaw = placement(L, it, F.PhotoBox, pb.depth)
         T = trimesh.transformations.rotation_matrix(yaw, [0, 1, 0])
         T[:3, 3] = [x, L.floor_y, z]
         c, e1, e2 = pb.front()
@@ -411,7 +419,7 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
             mats[pb.key] = mats[f"{pb.key}_side"] = Mat(tuple(srgb_to_linear(col)))
             progress(f"照片方塊 {it['id']}：找不到正對的照片，用顏色 {np.round(col, 2).tolist()}")
             continue
-        pth = tex_dir / f"{pb.key}.jpg"
+        pth = tex_dir / f"{pb.key.replace('/', '_')}.jpg"
         cv2.imwrite(str(pth), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
         mats[pb.key] = Mat((1.0, 1.0, 1.0), texture=pth, uv_frame=(c - e1 * pb.width / 2 + e2 * pb.height / 2, e1, -e2, pb.width, pb.height))
         side = np.asarray(it.get("srgb", np.median(img.reshape(-1, 3), 0)[::-1] / 255))
@@ -502,6 +510,7 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     info = {
         "version": 1, "name": spec.get("name", out.parent.name), "up": "+Y", "unit": "m",
         "render": "scene.glb", "collision": "collision.glb", "shading": "lit",
+        "source": f"{seg_dir.parent.name}/{seg_dir.name}",  # 用哪個掃描做的（專案裡的 段/<名> 或 場景/<名>），UI 切換掃描版用
         "lights": [[round(float(x), 3), round(L.floor_y + top - 0.5, 3), round(float(z), 3)] for x, z in lights],
         "spawn": {"position": [round(float(center[0]), 3), round(L.floor_y + 1.5, 3), round(float(center[1]), 3)], "yaw": 0.0},
         "bounds": {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]},

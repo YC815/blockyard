@@ -18,13 +18,14 @@ class Mat:
     roughness: float = 0.8
     metallic: float = 0.0
     emissive: tuple[float, float, float] = (0.0, 0.0, 0.0)  # 燈罩發光
+    alpha: float = 1.0  # <1：半透明（玻璃）
     uv_frame: tuple | None = None  # (左下角, 往右, 往上, 寬, 高)（世界）：整張貼圖剛好貼滿這個長方形（照片方塊的正面），不平鋪
 
     def pbr(self):
         tex = Image.open(self.texture).convert("RGB") if self.texture else None
         return trimesh.visual.material.PBRMaterial(
-            baseColorFactor=[*self.color, 1.0], baseColorTexture=tex, roughnessFactor=self.roughness, metallicFactor=self.metallic,
-            emissiveFactor=list(self.emissive),
+            baseColorFactor=[*self.color, self.alpha], baseColorTexture=tex, roughnessFactor=self.roughness, metallicFactor=self.metallic,
+            emissiveFactor=list(self.emissive), alphaMode="BLEND" if self.alpha < 1 else None,
         )
 
 

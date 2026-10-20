@@ -46,11 +46,12 @@ class ShellChair:
     back_h: float = 0.88  # 椅背頂離地
     seat_t: float = 0.07
     leg_r: float = 0.012
+    mat: str = "fabric_green"  # 座面＋椅背的材質（走廊開放教室的黑色網椅用 mesh_black）
 
     def parts(self) -> list[Part]:
         out: list[Part] = []
         sh, w, d = self.seat_h, self.width, self.depth
-        out.append(("fabric_green", box([0, sh - self.seat_t / 2, 0], [w, self.seat_t, d])))
+        out.append((self.mat, box([0, sh - self.seat_t / 2, 0], [w, self.seat_t, d])))
         # 椅背：五片沿弧排列的薄板，略往後仰
         for k in np.linspace(-1, 1, 5):
             ang = k * 0.45
@@ -60,7 +61,7 @@ class ShellChair:
             T = trimesh.transformations.rotation_matrix(-ang, [0, 1, 0]) @ T
             T[:3, 3] = [x, (sh + self.back_h) / 2 - 0.02, z]
             panel.apply_transform(T)
-            out.append(("fabric_green", panel))
+            out.append((self.mat, panel))
         for sx in (-1, 1):
             for sz in (-1, 1):
                 top = np.array([sx * (w / 2 - 0.06), sh - self.seat_t, sz * (d / 2 - 0.06)])
@@ -273,6 +274,60 @@ class MetalStool:
                 out.append((self.mat, cylinder(top, foot, 0.014, 8)))
         ring = [np.array([sx * (w / 2 + 0.01), 0.22, sz * (w / 2 + 0.01)]) for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
         out += [(self.mat, cylinder(ring[i], ring[(i + 1) % 4], 0.008, 6)) for i in range(4)]
+        return out
+
+
+@dataclass
+class RoundTable:
+    """圓桌：圓桌面（中間可挖洞，走廊開放教室的大圓桌是好幾塊拼的、中間有洞，照片 #17664）＋一圈細桌腳。"""
+
+    radius: float = 0.9
+    height: float = 0.75
+    hole: float = 0.0
+    top: str = "table_white"
+    legs: int = 6
+
+    def parts(self) -> list[Part]:
+        r, h = self.radius, self.height
+        disk = trimesh.creation.annulus(self.hole, r, 0.03, sections=48) if self.hole > 0 else trimesh.creation.cylinder(r, 0.03, sections=48)
+        disk.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+        disk.apply_translation([0, h - 0.015, 0])
+        out: list[Part] = [(self.top, disk)]
+        for k in range(self.legs):
+            a = 2 * np.pi * k / self.legs
+            p = np.array([np.cos(a) * r * 0.8, 0, np.sin(a) * r * 0.8])
+            out.append(("black_metal", cylinder(p, p + [0, h - 0.03, 0], 0.015, 8)))
+        return out
+
+
+@dataclass
+class Block:
+    """實心方塊（舞台平台、矮櫃之類）：mat 材質名。"""
+
+    width: float = 1.0
+    depth: float = 1.0
+    height: float = 0.25
+    mat: str = "block"
+
+    def parts(self) -> list[Part]:
+        return [(self.mat, box([0, self.height / 2, 0], [self.width, self.height, self.depth]))]
+
+
+@dataclass
+class GlassWall:
+    """玻璃隔間：黑色金屬框（柱子約每 1.2 m 一支、上下橫桿）＋半透明玻璃（照片跨域 #2304、#5472）。沿 x 長 length，厚度在 z 置中。
+    玻璃深度相機量不到，位置從框的柱子量。"""
+
+    length: float = 2.0
+    height: float = 2.4
+    frame: float = 0.05
+
+    def parts(self) -> list[Part]:
+        L, h, f = self.length, self.height, self.frame
+        n = max(1, int(round(L / 1.2)))
+        out: list[Part] = [("black_metal", box([x, h / 2, 0], [f, h, f])) for x in np.linspace(-L / 2 + f / 2, L / 2 - f / 2, n + 1)]
+        out += [("black_metal", box([0, y, 0], [L, f, f])) for y in (f / 2, h - f / 2)]
+        out.append(("glass", box([0, h / 2, 0], [L - f, h - 2 * f, 0.01])))
         return out
 
 
