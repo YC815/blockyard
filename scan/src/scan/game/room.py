@@ -139,6 +139,8 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
             it["u"], it["v"] = tf([it["u"], it["v"]])
             if "id" in it:
                 it["id"] = f"{name}-{it['id']}"
+            if "fit" in it:  # 模組建置時已經擬合驗證過在場：合併的對齊有幾公分誤差，不再拿來判斷要不要刪
+                it.pop("sure", None)
             out["items"].append(it)
         out["not_seats"] += [dict(n, **dict(zip("uv", tf([n["u"], n["v"]])))) for n in ms.get("not_seats", [])]
         for d in ms.get("doors", []):
