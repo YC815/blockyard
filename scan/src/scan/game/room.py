@@ -557,8 +557,8 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
         if name in mats:
             continue
         fb = fallback.get(name, (0.6, 0.6, 0.6))
-        if name in picked:
-            mats[name] = Mat(tuple(srgb_to_linear(picked[name]["srgb"])))
+        if name in picked:  # 清單顏色可以帶 alpha（< 1 半透明，例如煙色玻璃上蓋）
+            mats[name] = Mat(tuple(srgb_to_linear(picked[name]["srgb"])), alpha=float(picked[name].get("alpha", 1.0)))
             progress(f"材質 {name}：清單指定 {picked[name]['srgb']}（{picked[name].get('from', '')}）")
             continue
         c = scan_color(parts.meshes[name], lookup)

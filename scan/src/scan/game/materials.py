@@ -21,7 +21,7 @@ def _project(K, T_wc, P):
 def plane_patch(frames, center, e1, e2, size: float, px: int = 512, max_dist: float = 2.6, top: int = 40, size_v: float | None = None, px_v: int | None = None,
                 tol: float | None = None):
     """平面上以 center 為中心、沿 e1（影像右）size 公尺、e2（影像下）size_v 公尺（預設同 size）的長方形，正射截成 px_v×px（BGR）。
-    平面的正面是 e1 × e2 的反方向（相機要從那一側看）。挑：整塊在畫面內、距離 max_dist 內、九個點深度吻合（沒被擋住）、
+    平面的正面是 e1 × e2 的反方向（相機要從那一側看）。挑：整塊在畫面內、距離 max_dist 內、九個點沒被擋住（量得到的深度要吻合，量不到的黑色亮面不算）、
     越正對越好、越清楚越好。tol：深度吻合的容許（公尺），預設依距離。回傳 (影像, 分數)；找不到回 (None, 0)。"""
     e1, e2 = np.asarray(e1, float), np.asarray(e2, float)
     size_v = size if size_v is None else size_v
@@ -52,7 +52,10 @@ def plane_patch(frames, center, e1, e2, size: float, px: int = 512, max_dist: fl
         depth = seg.aligner(seg.reader.depth(row.idx)) / 1000.0
         dh, dw = depth.shape
         d = depth[np.clip(v.astype(int), 0, dh - 1), np.clip(u.astype(int), 0, dw - 1)]
-        if not np.all((d > 0) & (np.abs(d - z) < (0.05 + 0.02 * z if tol is None else tol))):  # tol：書櫃這種東西在平面前面凸出一截的放寬
+        t = 0.05 + 0.02 * z if tol is None else tol  # tol：書櫃這種東西在平面前面凸出一截的放寬
+        if np.any((d > 0) & (d < z - t)) or (d > 0).sum() < 3:  # 有量得到、而且比平面近的東西＝被擋住；黑色亮面量不到深度（0）不算擋，但至少要有 3 點量得到
+            continue
+        if not np.all((d == 0) | (np.abs(d - z) < t)):
             continue
         img = undistort(seg.reader.color(row.idx), seg.maps)
         sharp = cv2.Laplacian(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var()
