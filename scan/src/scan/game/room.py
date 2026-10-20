@@ -50,7 +50,7 @@ def load_spec(path: Path) -> dict:
                 spec.setdefault(key, {})
                 for k, v in part.get(key, {}).items():
                     spec[key].setdefault(k, v)
-            for key in ("items", "doors", "not_seats"):
+            for key in ("items", "doors", "not_seats", "ceiling_zones"):
                 spec[key] = spec.get(key, []) + part.get(key, [])
             spec["types"].update(part.get("override_types", {}))  # 換掉既有類型的定義（自主教室的椅子換成精修版）
             drop = set(part.get("remove_ids", []))  # 片段做好的真物件取代主清單的佔位（照片方塊、推測的檯面）
@@ -117,7 +117,7 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
     mats = segment_to_scene(scene_dir, scene_dir.parent.parent / "段")
     out = {k: v for k, v in spec.items() if k != "modules"}
     out.setdefault("types", {})
-    for key in ("items", "wall_zones", "floor_zones", "not_seats"):
+    for key in ("items", "wall_zones", "floor_zones", "ceiling_zones", "not_seats"):
         out[key] = list(spec.get(key, []))
     out["colors"] = dict(spec.get("colors", {}))
     for mod in spec["modules"]:
@@ -158,6 +158,7 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
 
         out["wall_zones"] += [zone(z, f"{name}/{z['name']}") for z in ms.get("wall_zones", [])]
         out["floor_zones"] += [zone(z, f"{name}/{z['name']}") for z in ms.get("floor_zones", [])]
+        out["ceiling_zones"] += [zone(z, f"{name}/{z['name']}") for z in ms.get("ceiling_zones", [])]
         whole = {"poly": ms["region"]}
         wall_c = ms.get("colors", {}).get("wall")
         out["wall_zones"].append(zone(dict(whole, **({"srgb": wall_c["srgb"], "from": wall_c.get("from", "")} if wall_c else {})), f"{name}/wall"))
@@ -390,6 +391,19 @@ def wall_zone(L: Layout, spec: dict, mid_xz) -> str:
     return "wall"
 
 
+def ceiling_pieces(L: Layout, spec: dict) -> list:
+    """[(材質名, shapely 範圍, 離地高度)]：自動量的天花板層（ceiling0、ceiling1…），被清單 ceiling_zones（h：離地高度）蓋過的地方換成指定高度。
+    自動量的常把中央挑高當成整片降板（跨域：中央實際 3.03 m，量成 2.36 m，吊燈、捲線器都被藏在上面）。"""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    area = L.footprint if L.footprint is not None else Polygon(L.outline)
+    zones = [(z["name"], zone_poly(L, z).intersection(area), float(z["h"])) for z in spec.get("ceiling_zones", [])]
+    cover = unary_union([g for _, g, _ in zones]) if zones else Polygon()
+    out = [(f"ceiling{k}", poly.difference(cover), h) for k, (poly, h) in enumerate(L.ceilings)]
+    return [(n, g, h) for n, g, h in out + zones if not g.is_empty]
+
+
 def floor_pieces(L: Layout, spec: dict) -> list:
     """[(材質名, shapely 範圍)]：清單 floor_zones 依序切走自己的範圍，剩下的是 floor。"""
     from shapely.geometry import Polygon
@@ -549,7 +563,7 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
     fallback = {"fabric_green": (0.6, 0.65, 0.63), "leather_tan": (0.5, 0.42, 0.33), "fabric_light": (0.78, 0.8, 0.76), "wall": (0.6, 0.58, 0.58), "board_white": (0.88, 0.9, 0.9), "bench_wood": (0.55, 0.42, 0.3), "door_wood": (0.62, 0.5, 0.38),
                 "ceiling0": (0.86, 0.86, 0.84), "ceiling1": (0.16, 0.22, 0.26)}
     picked = dict(spec.get("colors", {}))  # 清單裡看照片定的顏色優先（掃描與照片自動取色都會被陰影、背光帶偏）
-    for z in spec.get("wall_zones", []) + spec.get("floor_zones", []):  # 分區顏色：沒指定就跟一般牆一樣從掃描取
+    for z in spec.get("wall_zones", []) + spec.get("floor_zones", []) + spec.get("ceiling_zones", []):  # 分區顏色：沒指定就跟一般牆一樣從掃描取
         fallback.setdefault(z["name"], fallback["wall"])
         if "srgb" in z:
             picked.setdefault(z["name"], {"srgb": z["srgb"], "from": z.get("from", "")})
@@ -592,7 +606,8 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     (out.parent / "instances.fit.json").write_text(json.dumps(spec, ensure_ascii=False, indent=1))
 
     P = Parts()
-    top = max(h for _, h in L.ceilings) if L.ceilings else 2.6
+    ceils = ceiling_pieces(L, spec)
+    top = max(h for _, _, h in ceils) if ceils else 2.6
     if spec.get("doors"):  # 門口：地板接通一塊（牆會沿著它長出門框兩側），上面補門楣、放打開的門板
         from shapely.geometry import Polygon as _Poly
         from shapely.ops import unary_union
@@ -606,9 +621,9 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
         P.add(mat, m)
     for a, b, n in wall_segments(area):
         P.add(wall_zone(L, spec, (a + b) / 2), wall(a, b, n, L.floor_y, L.floor_y + top + 0.05))
-    for k, (poly, h) in enumerate(L.ceilings):
+    for name, poly, h in ceils:
         for m in slab_geom(poly, L.floor_y + h, L.floor_y + top + 0.05):  # 低的那層是一圈實心降板
-            P.add(f"ceiling{k}", m)
+            P.add(name, m)
     for it, parts in build_furniture(L, spec):
         for mat, m in parts:
             P.add(mat, m)

@@ -176,3 +176,16 @@ def test_load_spec_merges_part_files_and_removes_placeholders(tmp_path):
     spec = load_spec(tmp_path / "i.json")
     assert [it["id"] for it in spec["items"]] == ["keep", "laser_real"]
     assert spec["colors"]["a"]["srgb"] == [1, 0, 0] and "b" in spec["colors"] and "laser" in spec["types"]
+
+
+def test_ceiling_zones_override_measured_heights():
+    from shapely.geometry import box as sbox
+
+    from scan.game.layout import Layout
+    from scan.game.room import ceiling_pieces
+
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [6, 0], [6, 4], [0, 4]], float), ceilings=[(sbox(0, 0, 6, 4), 2.36)])
+    out = ceiling_pieces(L, {"ceiling_zones": [{"name": "high", "u_min": 1, "u_max": 5, "v_min": 1, "v_max": 3, "h": 3.03}]})
+    names = {n: (g.area, h) for n, g, h in out}
+    assert names["high"] == (pytest.approx(8.0), 3.03)
+    assert names["ceiling0"] == (pytest.approx(24.0 - 8.0), 2.36)  # 降板只剩外圈
