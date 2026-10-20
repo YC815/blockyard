@@ -32,10 +32,10 @@ def _xcyl(cx, cy, cz, r, length, sections=20) -> trimesh.Trimesh:
 class KuaPrintBEnclosed:
     """大型封閉式 3D 列印機（Creality 款）：灰銀色鋁框、四面深色板、茶色玻璃前門（右側銀色門把）、玻璃頂蓋、
     右下角往後仰的觸控螢幕、門左下黃色貼紙、右上白色小標籤；裡面看得到列印平台、噴頭與龍門橫桿
-    （照片 #6184、#6178 正面、#6216、#6222 斜看、#2440 遠看整排；scanbox 量寬 0.46–0.48、頂緣離地 1.40 → 高 0.50）。"""
+    （照片 #6184、#6178 正面、#6216、#6222 斜看、#2440 遠看整排；照片 #6178、#6184 正面量寬 0.42–0.44、scanbox 頂緣離地 1.40 → 高 0.50）。"""
 
-    width: float = 0.46
-    depth: float = 0.48
+    width: float = 0.42
+    depth: float = 0.45
     height: float = 0.50
     y0: float = 0.9  # 檯面高
     duct: bool = False  # 頂上那支白色排氣管（照片 #6184、#6196：只有右邊第二台有）
@@ -68,10 +68,12 @@ class KuaPrintBEnclosed:
             out.append(("kuaPrintB_body", box([x * (w / 2 - 0.006), cy, 0], [0.008, inner_h, d - 2 * f])))
         out.append(("kuaPrintB_body", box([0, cy, -d / 2 + 0.006], [w - 2 * f, inner_h, 0.008])))
         out.append(("glass", box([0, top - 0.006, 0], [w - 2 * f, 0.008, d - 2 * f])))
+        out.append(("kuaPrintB_tint", box([0, top - 0.012, 0], [w - 2 * f, 0.003, d - 2 * f])))  # 煙色
         # 前門：茶色玻璃（門框內），右側銀色直把手
         door_h = top - 0.05 - (b0 + hb)
         door_y = b0 + hb + door_h / 2
         out.append(("glass", box([0, door_y, d / 2 - 0.008], [w - 2 * f + 0.004, door_h, 0.006])))
+        out.append(("kuaPrintB_tint", box([0, door_y, d / 2 - 0.013], [w - 2 * f, door_h, 0.003])))  # 茶色膜
         out.append(("kuaPrintB_bezel", box([w / 2 - f - 0.025, door_y + 0.02, d / 2 + 0.006], [0.016, 0.06, 0.018])))
         # 貼紙：門左下黃色、右上白色標籤
         out.append(("kuaPrintB_sticker", box([-w / 2 + f + 0.06, b0 + hb + 0.03, d / 2 - 0.003], [0.05, 0.025, 0.004])))
@@ -92,14 +94,14 @@ class KuaPrintBEnclosed:
             out.append(("kuaPrintB_body", box([x * (w / 2 - f - 0.015), gy, 0], [0.02, 0.025, d - 2 * f])))
         out.append(("kuaPrintB_bezel", _xcyl(0, gy, 0.02, 0.007, w - 2 * f - 0.03, 8)))
         out.append(("kuaPrintB_head", box([0.05, gy - 0.01, 0.02], [0.07, 0.08, 0.07])))
-        if self.duct:  # 頂上白色排氣管：Y 形底座、直管、往 −x 的橫管
-            dx, dz = -0.13, 0.0
+        if self.duct:  # 頂上白色排氣管：Y 形底座、直管、往 +x 的橫管
+            dx, dz = -0.04, 0.0
             out.append(("kuaPrintB_white", box([dx, top + 0.01, dz], [0.12, 0.02, 0.10])))
             for s in (-1, 1):
                 out.append(("kuaPrintB_white", cylinder([dx + s * 0.05, top + 0.01, dz], [dx, top + 0.07, dz], 0.012, 8)))
             out.append(("kuaPrintB_white", cylinder([dx, top + 0.02, dz], [dx, top + 0.19, dz], 0.03, 14)))
-            out.append(("kuaPrintB_white", cylinder([dx + 0.02, top + 0.17, dz], [dx - 0.18, top + 0.17, dz], 0.028, 14)))
-            out.append(("kuaPrintB_white", cylinder([dx - 0.18, top + 0.17, dz], [dx - 0.22, top + 0.17, dz], 0.036, 14)))
+            out.append(("kuaPrintB_white", cylinder([dx - 0.02, top + 0.17, dz], [dx + 0.11, top + 0.17, dz], 0.028, 14)))
+            out.append(("kuaPrintB_white", cylinder([dx + 0.11, top + 0.17, dz], [dx + 0.15, top + 0.17, dz], 0.036, 14)))
         return out
 
 
@@ -144,6 +146,7 @@ class KuaPrintBGrey:
         for y in (-1, 1):
             out.append(("kuaPrintB_door", box([0, dy + y * (dh / 2 - fr / 2), d / 2 - 0.004], [dw, fr, 0.012])))
         out.append(("glass", box([0, dy, d / 2 - 0.006], [dw - 2 * fr, dh - 2 * fr, 0.005])))
+        out.append(("kuaPrintB_tint", box([0, dy, d / 2 - 0.011], [dw - 2 * fr, dh - 2 * fr, 0.003])))
         out.append(("kuaPrintB_bezel", cylinder([dw / 2 - 0.035, dy, d / 2 + 0.002], [dw / 2 - 0.035, dy, d / 2 + 0.018], 0.01, 10)))
         # 裡面：深色內壁、列印平台、噴頭
         out.append(("kuaPrintB_body", box([0, dy, -d / 2 + 0.025], [w - 0.05, dh, 0.01])))

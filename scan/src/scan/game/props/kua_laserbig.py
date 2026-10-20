@@ -59,6 +59,8 @@ class KuaLaserBig:
     duct_top_y: float = 2.30
     duct_off: float = 0.10  # 直管離窗牆
     ring: bool = True  # 頂面上的木頭圓環
+    photo: tuple = ()  # 改用照片方塊貼的貼紙（不畫色塊）：plate 名牌、stower 南立柱 logo、ntower 北立柱警告貼紙、lid 上蓋玻璃下緣貼紙
+    rear: float = 0.20  # 上蓋後緣不透明的黑色段（玻璃頂面從這裡到前緣）
 
     def parts(self) -> list[Part]:
         L, D, H, b, sy = self.length, self.depth, self.height, self.base, self.seam_y
@@ -73,11 +75,26 @@ class KuaLaserBig:
         out.append((body, box([(x0 + xs1) / 2, (b + H) / 2, 0], [self.tower_s - 0.02, H - b, D])))
         out.append((body, box([(xn0 + x1) / 2, (b + H) / 2, 0], [self.tower_n - 0.02, H - b, D])))
         out.append((body, box([0, b / 2, 0], [L - 0.2, b, D - 0.2])))  # 內縮的底座
-        # 上蓋：黑框＋正面、頂面煙色玻璃
-        lw = xn0 - xs1
-        out.append((body, box([(xs1 + xn0) / 2, (sy + H) / 2, -0.01], [lw, H - sy, D - 0.02])))
-        out.append((smoke, box([(xs1 + xn0) / 2, (sy + 0.03 + H - 0.03) / 2, fz - 0.01], [lw - 0.06, H - sy - 0.06, 0.004])))
-        out.append((smoke, box([(xs1 + xn0) / 2, H + 0.001, fz - 0.02 - 0.5], [lw - 0.08, 0.004, 1.0])))
+        # 上蓋：中空，後緣一段黑色、前緣上下黑框，正面＋頂面半透明煙色玻璃；裡面看得到蜂巢台、兩側 Y 軌、橫樑與雷射頭
+        lw, lx = xn0 - xs1, (xs1 + xn0) / 2
+        zr = -D / 2 + self.rear
+        out.append((body, box([lx, (sy + H) / 2, (-D / 2 + zr) / 2], [lw, H - sy, self.rear])))
+        out.append((body, box([lx, H - 0.015, fz - 0.025], [lw, 0.03, 0.05])))  # 前緣上框
+        out.append((body, box([lx, sy + 0.015, fz - 0.025], [lw, 0.03, 0.05])))  # 前緣下框
+        out.append((smoke, box([lx, (sy + H) / 2, fz - 0.02], [lw, H - sy - 0.06, 0.004])))
+        out.append((smoke, box([lx, H - 0.002, (zr + fz - 0.05) / 2], [lw, 0.004, fz - 0.05 - zr])))
+        bz0, bz1 = zr + 0.05, fz - 0.10
+        out.append(("kuaLaserBig_bed", box([lx, sy + 0.015, (bz0 + bz1) / 2], [lw - 0.12, 0.03, bz1 - bz0])))
+        for x in np.linspace(xs1 + 0.06, xn0 - 0.06, 9)[1:-1]:  # 蜂巢台的支撐條
+            out.append((seam, box([x, sy + 0.031, (bz0 + bz1) / 2], [0.006, 0.002, bz1 - bz0])))
+        ry = H - 0.07
+        for x in (xs1 + 0.03, xn0 - 0.03):  # Y 軌
+            out.append(("kuaLaserBig_rail", box([x, ry, (zr + fz) / 2 - 0.02], [0.04, 0.04, fz - zr - 0.08])))
+        gz = 0.10
+        out.append(("kuaLaserBig_rail", box([lx, ry - 0.01, gz], [lw - 0.04, 0.05, 0.06])))  # X 橫樑
+        hx = lx - 0.15
+        out.append(("kuaLaserBig_head", box([hx, ry - 0.06, gz + 0.045], [0.07, 0.10, 0.05])))  # 雷射頭
+        out.append(("kuaLaserBig_knob", cylinder([hx, ry - 0.11, gz + 0.045], [hx, ry - 0.16, gz + 0.045], 0.012, 10)))  # 噴嘴
         # 紅色鋁條：接縫處、凸出正面
         out.append((red, box([(xs1 + xn0) / 2, sy, fz + 0.01], [lw + 0.02, 0.035, 0.03])))
         out.append((seam, box([(xs1 + xn0) / 2, sy, fz + 0.026], [lw + 0.02, 0.008, 0.002])))  # 鋁條中間的溝
@@ -89,19 +106,22 @@ class KuaLaserBig:
             out.append((knob, cylinder([x, 0.62, fz], [x, 0.62, fz + 0.012], 0.016, 12)))
         for x in (xs1 + 0.06, xn0 - 0.06):  # 門鉸鏈旁的小把手
             out.append((knob, box([x, 0.30, fz + 0.006], [0.014, 0.05, 0.012])))
-        # 貼紙（黑色機身深度量不到，照片方塊截不到照片，改用色塊）：下櫃名牌、南立柱 logo＋黃貼紙、北立柱警告貼紙、上蓋玻璃下緣的警告貼紙
+        # 貼紙色塊（photo 裡列的改由清單的照片方塊貼，這裡不畫）：下櫃名牌、南立柱 logo＋黃貼紙、北立柱警告貼紙、上蓋玻璃下緣的警告貼紙
         fd = fz + 0.003
-        out.append(("kuaLaserBig_plate", box([0.12, 0.78, fd], [0.44, 0.11, 0.004])))
-        out.append(("kuaLaserBig_text", box([0.12, 0.80, fd + 0.002], [0.36, 0.025, 0.002])))
-        out.append(("kuaLaserBig_text", box([0.12, 0.758, fd + 0.002], [0.22, 0.016, 0.002])))
-        sx_c = (x0 + xs1) / 2
-        out.append(("kuaLaserBig_text", box([sx_c - 0.02, 0.80, fd], [0.15, 0.05, 0.004])))
-        out.append(("kuaLaserBig_btnY", box([sx_c + 0.07, 0.72, fd], [0.07, 0.04, 0.004])))
-        nx_c = (xn0 + x1) / 2
-        out.append(("kuaLaserBig_sticker", box([nx_c, 0.83, fd], [0.19, 0.25, 0.004])))
-        out.append(("kuaLaserBig_red", box([nx_c, 0.945, fd + 0.001], [0.19, 0.025, 0.004])))
-        out.append(("kuaLaserBig_btnY", box([xn0 - 0.30, 0.935, fz - 0.005], [0.18, 0.045, 0.004])))
-        out.append(("kuaLaserBig_sticker", box([xn0 - 0.11, 0.93, fz - 0.005], [0.13, 0.05, 0.004])))
+        if "plate" not in self.photo:
+            out.append(("kuaLaserBig_plate", box([0.12, 0.78, fd], [0.44, 0.11, 0.004])))
+            out.append(("kuaLaserBig_text", box([0.12, 0.80, fd + 0.002], [0.36, 0.025, 0.002])))
+            out.append(("kuaLaserBig_text", box([0.12, 0.758, fd + 0.002], [0.22, 0.016, 0.002])))
+        sx_c, nx_c = (x0 + xs1) / 2, (xn0 + x1) / 2
+        if "stower" not in self.photo:
+            out.append(("kuaLaserBig_text", box([sx_c - 0.02, 0.80, fd], [0.15, 0.05, 0.004])))
+            out.append(("kuaLaserBig_btnY", box([sx_c + 0.07, 0.72, fd], [0.07, 0.04, 0.004])))
+        if "ntower" not in self.photo:
+            out.append(("kuaLaserBig_sticker", box([nx_c, 0.83, fd], [0.19, 0.25, 0.004])))
+            out.append(("kuaLaserBig_red", box([nx_c, 0.945, fd + 0.001], [0.19, 0.025, 0.004])))
+        if "lid" not in self.photo:
+            out.append(("kuaLaserBig_btnY", box([xn0 - 0.30, 0.935, fz - 0.015], [0.18, 0.045, 0.004])))
+            out.append(("kuaLaserBig_sticker", box([xn0 - 0.11, 0.93, fz - 0.015], [0.13, 0.05, 0.004])))
         # 兩端白色側板（正面留一條黑色包邊）
         for sx in (-1, 1):
             out.append((side, box([sx * (L / 2 + 0.005), (b + H - 0.02) / 2, -0.02], [0.012, H - b - 0.02, D - 0.04])))

@@ -13,7 +13,7 @@ from scan.game.mesh import box, cylinder
 Part = tuple[str, trimesh.Trimesh]
 
 
-def _ring(center, r: float, tube: float, axis: str = "z", n: int = 20) -> list[trimesh.Trimesh]:
+def _ring(center, r: float, tube: float, axis: str = "z", n: int = 20, sections: int = 6) -> list[trimesh.Trimesh]:
     """細管圓圈（風扇護網、底座圈）：n 段圓柱接成。axis：圓圈的法向量。"""
     c = np.asarray(center, float)
     out = []
@@ -23,7 +23,7 @@ def _ring(center, r: float, tube: float, axis: str = "z", n: int = 20) -> list[t
             p0, p1 = c + [r * np.cos(a0), r * np.sin(a0), 0], c + [r * np.cos(a1), r * np.sin(a1), 0]
         else:  # y：平躺
             p0, p1 = c + [r * np.cos(a0), 0, r * np.sin(a0)], c + [r * np.cos(a1), 0, r * np.sin(a1)]
-        out.append(cylinder(p0, p1, tube, 6))
+        out.append(cylinder(p0, p1, tube, sections))
     return out
 
 
@@ -46,7 +46,7 @@ class KuaGlassCnc:
     table_w: float = 0.74
     table_d: float = 0.62
     table_h: float = 0.88
-    enc_w: float = 0.78
+    enc_w: float = 0.82
     enc_d: float = 0.64
     enc_h: float = 0.62
 
@@ -84,11 +84,11 @@ class KuaGlassCnc:
                 out.append(("kuaGlass_alu", box([0, y, sz * (ed / 2 - a / 2)], [ew, a, a])))
             for sx in (-1, 1):
                 out.append(("kuaGlass_alu", box([sx * (ew / 2 - a / 2), y, 0], [a, a, ed])))
-        out.append(("glass", box([0, y0 + eh / 2, ed / 2 - 0.004], [ew - 2 * a, eh - 2 * a, 0.006])))
-        out.append(("glass", box([0, y0 + eh / 2, -ed / 2 + 0.004], [ew - 2 * a, eh - 2 * a, 0.006])))
+        out.append(("kuaGlass_acrylic", box([0, y0 + eh / 2, ed / 2 - 0.004], [ew - 2 * a, eh - 2 * a, 0.006])))
+        out.append(("kuaGlass_acrylic", box([0, y0 + eh / 2, -ed / 2 + 0.004], [ew - 2 * a, eh - 2 * a, 0.006])))
         for sx in (-1, 1):
-            out.append(("glass", box([sx * (ew / 2 - 0.004), y0 + eh / 2, 0], [0.006, eh - 2 * a, ed - 2 * a])))
-        out.append(("glass", box([0, y0 + eh - 0.004, 0], [ew - 2 * a, 0.006, ed - 2 * a])))
+            out.append(("kuaGlass_acrylic", box([sx * (ew / 2 - 0.004), y0 + eh / 2, 0], [0.006, eh - 2 * a, ed - 2 * a])))
+        out.append(("kuaGlass_acrylic", box([0, y0 + eh - 0.004, 0], [ew - 2 * a, 0.006, ed - 2 * a])))
 
         # 罩裡的 CNC
         bw, bd, bh = 0.56, 0.42, 0.11
@@ -234,7 +234,7 @@ class KuaGlassFan:
         rim.apply_translation([0, hc, 0])
         out.append(("kuaGlass_fan", rim))
         for z, rings in ((0.06, (0.07, 0.13, 0.19, 0.235)), (-0.06, (0.12, 0.2))):
-            out += [("kuaGlass_fan", m) for r in rings for m in _ring([0, hc, z], r, 0.003, "z", 20)]
+            out += [("kuaGlass_fan", m) for r in rings for m in _ring([0, hc, z], r, 0.003, "z", 16, 4)]
             for k in range(16):
                 a = 2 * np.pi * k / 16
                 out.append(("kuaGlass_fan", cylinder([0.04 * np.cos(a), hc + 0.04 * np.sin(a), z],
@@ -301,4 +301,241 @@ class KuaGlassPlanks:
             m.apply_transform(trimesh.transformations.rotation_matrix(-tilt, [1, 0, 0]))
             m.apply_translation([x, self.y0, 0.06])
             out.append(("kuaGlass_wood", m))
+        return out
+
+
+@dataclass
+class KuaGlassDeskCounter:
+    """窗邊深檯面（照片 #3084、#3780、#3824）：灰色檯面板、正面一條木紋封板、左端一片落地木紋側板，左段底下是開放空間；
+    右端（靠右牆）是右牆下櫃延伸進來的木紋櫃身。右後角讓開牆角柱子（缺角 notch_w × notch_d）。沿 x 長 length，窗在 −z。"""
+
+    length: float = 1.29
+    depth: float = 1.19  # 含檯面前緣
+    height: float = 0.88
+    cab_w: float = 0.56  # 右端下櫃寬（右牆下櫃正面到牆）
+    notch_w: float = 0.19
+    notch_d: float = 0.45
+    top: str = "counter_top"
+    body: str = "cabinet_wood"
+
+    def parts(self) -> list[Part]:
+        L, d, h = self.length, self.depth, self.height
+        x0, x1, z0, z1 = -L / 2, L / 2, -d / 2, d / 2
+        nx, nz = x1 - self.notch_w, z0 + self.notch_d
+        t = 0.04
+
+        def slab(xa, xb, za, zb, ya, yb, mat):
+            return (mat, box([(xa + xb) / 2, (ya + yb) / 2, (za + zb) / 2], [xb - xa, yb - ya, zb - za]))
+
+        out: list[Part] = [slab(x0, nx, z0, z1, h - t, h, self.top), slab(nx, x1, nz, z1, h - t, h, self.top)]
+        out.append(slab(x0, x1 - self.cab_w, z1 - 0.04, z1 - 0.02, h - t - 0.1, h - t, self.body))  # 正面封板
+        out.append(slab(x0, x0 + 0.025, z0, z1 - 0.02, 0, h - t, self.body))  # 左側板
+        cx = x1 - self.cab_w + 0.03
+        out.append(slab(cx, nx, z0, z1 - 0.04, 0.08, h - t, self.body))  # 右端下櫃
+        out.append(slab(nx, x1, nz, z1 - 0.04, 0.08, h - t, self.body))
+        out.append(slab(cx + 0.06, x1, z0, z1 - 0.1, 0, 0.08, "black_metal"))
+        return out
+
+
+@dataclass
+class KuaGlassTopSlab:
+    """右牆檯面靠玻璃牆那一段（照片 #3930、#3950）：只有檯面板＋正面封板＋靠玻璃那端一片側板，底下開放（放吸塵器）。沿 x 長 length，靠牆側 −z。"""
+
+    length: float = 0.45
+    depth: float = 0.59
+    height: float = 0.88
+    top: str = "counter_top"
+    body: str = "cabinet_wood"
+
+    def parts(self) -> list[Part]:
+        L, d, h = self.length, self.depth, self.height
+        return [(self.top, box([0, h - 0.02, 0], [L, 0.04, d])),
+                (self.body, box([0, h - 0.09, d / 2 - 0.03], [L, 0.1, 0.02])),
+                (self.body, box([L / 2 - 0.0125, (h - 0.04) / 2, 0], [0.025, h - 0.04, d - 0.02]))]
+
+
+@dataclass
+class KuaGlassDrill:
+    """桌上型鑽床（照片 #3930、#3950、#3888）：深灰底座、銀色立柱、圓形工作台＋支臂、黑色機頭＋頂上黑色皮帶輪蓋（正面白色標牌）、
+    後方灰色馬達、機頭右側三支銀色進給把手（黑色球頭）、銀色主軸＋夾頭。正面朝 +z。"""
+
+    y0: float = 0.88
+
+    def parts(self) -> list[Part]:
+        b = self.y0
+        out: list[Part] = [("kuaGlass_bed", box([0, b + 0.02, -0.02], [0.24, 0.04, 0.34]))]
+        cz = -0.12
+        out.append(("kuaGlass_steel", cylinder([0, b + 0.04, cz], [0, b + 0.5, cz], 0.03)))
+        out.append(("kuaGlass_steel", cylinder([0, b + 0.28, 0.04], [0, b + 0.3, 0.04], 0.12, 24)))  # 工作台
+        out.append(("kuaGlass_bed", box([0, b + 0.26, cz + 0.07], [0.07, 0.05, 0.14])))
+        out.append(("kuaGlass_pc", box([0, b + 0.53, -0.04], [0.19, 0.16, 0.3])))  # 機頭
+        out.append(("kuaGlass_pc", box([0, b + 0.635, -0.04], [0.22, 0.05, 0.4])))  # 皮帶輪蓋
+        out.append(("kuaGlass_label", box([0.03, b + 0.635, 0.161], [0.08, 0.02, 0.003])))
+        out.append(("kuaGlass_motor", cylinder([0, b + 0.42, -0.27], [0, b + 0.6, -0.27], 0.065, 16)))
+        out.append(("kuaGlass_steel", cylinder([0, b + 0.45, 0.05], [0, b + 0.36, 0.05], 0.02, 12)))  # 主軸
+        out.append(("kuaGlass_steel", cylinder([0, b + 0.36, 0.05], [0, b + 0.33, 0.05], 0.012, 10)))
+        hub = np.array([0.11, b + 0.52, 0.0])
+        out.append(("kuaGlass_steel", cylinder(hub - [0.015, 0, 0], hub + [0.02, 0, 0], 0.025, 12)))
+        for k in range(3):
+            a = 2 * np.pi * k / 3 + 0.4
+            tip = hub + [0.02, 0.15 * np.sin(a), 0.15 * np.cos(a)]
+            out.append(("kuaGlass_steel", cylinder(hub + [0.02, 0, 0], tip, 0.005, 6)))
+            out.append(("black_metal", trimesh.creation.icosphere(1, 0.015).apply_translation(tip)))
+        out.append(("kuaGlass_red", box([-0.1, b + 0.55, 0.05], [0.006, 0.03, 0.03])))  # 開關
+        return out
+
+
+@dataclass
+class KuaGlassGearBoard:
+    """雷切木齒輪展示板（照片 #3930、#3950）：淺色夾板上幾個凸起的木齒輪，斜靠在牆邊。正面朝 +z。"""
+
+    y0: float = 0.88
+    width: float = 0.48
+    height: float = 0.4
+
+    def parts(self) -> list[Part]:
+        w, h = self.width, self.height
+        T = trimesh.transformations.rotation_matrix(-0.12, [1, 0, 0])
+        out: list[Part] = [("kuaGlass_wood", box([0, h / 2, 0], [w, h, 0.006]))]
+        for x, y, r in ((-0.12, 0.25, 0.09), (0.1, 0.2, 0.14), (-0.13, 0.08, 0.06)):
+            out.append(("kuaGlass_woodbox", _disc_z([x, y, 0.007], r, 0.006, 20)))
+            out.append(("kuaGlass_wood", _disc_z([x, y, 0.012], r * 0.25, 0.006, 12)))
+        for _, m in out:
+            m.apply_transform(T)
+            m.apply_translation([0, self.y0, 0.04])
+        return out
+
+
+@dataclass
+class KuaGlassRulers:
+    """靠牆直立的長鋼尺兩支（照片 #3930、#3950：一支銀色、一支紅色）。"""
+
+    y0: float = 0.88
+    height: float = 1.0
+
+    def parts(self) -> list[Part]:
+        h = self.height
+        return [("kuaGlass_steel", box([0, self.y0 + h / 2, 0.01], [0.035, h, 0.004])),
+                ("kuaGlass_red", box([-0.04, self.y0 + h * 0.4, 0.012], [0.022, h * 0.8, 0.005]))]
+
+
+@dataclass
+class KuaGlassHangers:
+    """洞洞板 A 上的東西（照片 #3238、#3824、#3888）：一叢淺藍色鐵絲衣架（掛勾在上、三角形衣架），右上角一包綠藍色吊卡工具。
+    原點在洞洞板正面中心下方地面，正面朝 +z（離牆），板子中心高 board_y。"""
+
+    board_y: float = 1.415
+
+    def parts(self) -> list[Part]:
+        out: list[Part] = []
+        hy = self.board_y + 0.17  # 掛勾高度
+        for k in range(4):
+            x, z, tw = -0.075 + 0.02 * k, 0.015 + 0.006 * k, 0.2 - 0.01 * k
+            hook = np.array([x, hy, z])
+            l, r = hook + [-tw, -0.19, 0], hook + [tw, -0.19, 0]
+            for p, q in ((hook, l), (hook, r), (l, r)):
+                out.append(("kuaGlass_hanger", cylinder(p, q, 0.003, 5)))
+            out.append(("kuaGlass_hanger", cylinder(hook, hook + [0, 0.05, -0.01], 0.003, 5)))
+        out.append(("kuaGlass_green", box([0.355, self.board_y + 0.13, 0.008], [0.08, 0.14, 0.012])))
+        out.append(("kuaGlass_blue", box([0.355, self.board_y + 0.11, 0.016], [0.03, 0.08, 0.008])))
+        return out
+
+
+@dataclass
+class KuaGlassToolRack:
+    """洞洞板 B 上的工具（照片 #3300、#3930、#3950）：螢光綠起子架＋八支紅綠柄起子（柄朝上、銀色桿往下）、一把長鋸（銀色鋸片、黑柄）、
+    兩支藍綠色夾具、右上一支黃綠柄尖嘴鉗。原點在洞洞板正面中心下方地面，正面朝 +z。"""
+
+    board_y: float = 1.435
+
+    def parts(self) -> list[Part]:
+        by = self.board_y
+        out: list[Part] = []
+        ry = by + 0.1
+        out.append(("kuaGlass_lime", box([-0.235, ry, 0.035], [0.24, 0.05, 0.07])))
+        out.append(("kuaGlass_lime", box([-0.235, ry - 0.04, 0.005], [0.24, 0.08, 0.01])))
+        for i, x in enumerate(np.linspace(-0.335, -0.135, 8)):
+            mat = "kuaGlass_red" if i % 2 == 0 else "kuaGlass_sdgreen"
+            out.append((mat, cylinder([x, ry + 0.02, 0.04], [x, ry + 0.11, 0.04], 0.012, 8)))
+            out.append(("kuaGlass_steel", cylinder([x, ry - 0.02, 0.04], [x, ry - 0.2 + 0.01 * (i % 3), 0.04], 0.003, 5)))
+        out.append(("black_metal", box([-0.095, by + 0.16, 0.02], [0.035, 0.1, 0.025])))  # 鋸柄
+        out.append(("kuaGlass_steel", box([-0.095, by - 0.0, 0.015], [0.03, 0.22, 0.002])))
+        for x in (0.215, 0.275):
+            out.append(("kuaGlass_teal", box([x, by + 0.01, 0.02], [0.018, 0.15, 0.015])))
+            out.append(("kuaGlass_teal", box([x, by + 0.09, 0.03], [0.03, 0.03, 0.03])))
+        for s in (-1, 1):
+            m = box([0, -0.05, 0], [0.012, 0.1, 0.012])
+            m.apply_transform(trimesh.transformations.rotation_matrix(s * 0.2, [0, 0, 1]))
+            m.apply_translation([0.345, by + 0.13, 0.025])
+            out.append(("kuaGlass_lime", m))
+        out.append(("kuaGlass_steel", box([0.345, by + 0.16, 0.025], [0.02, 0.05, 0.01])))
+        return out
+
+
+@dataclass
+class KuaGlassBottles:
+    """車床前面檯面上的瓶罐（照片 #3876、#3888、#3824）：白綠標方形鐵罐（紅蓋）、金頂白身噴罐兩罐、綠蓋白罐、紅蓋藍瓶、棕色小瓶、白色膠瓶。"""
+
+    y0: float = 0.88
+
+    def parts(self) -> list[Part]:
+        b = self.y0
+        out: list[Part] = [("kuaGlass_label", box([-0.17, b + 0.1, 0.0], [0.1, 0.2, 0.07])),
+                           ("kuaGlass_sdgreen", box([-0.17, b + 0.08, 0.036], [0.08, 0.08, 0.002])),
+                           ("kuaGlass_red", cylinder([-0.19, b + 0.2, 0], [-0.19, b + 0.225, 0], 0.012, 8))]
+        cans = [(-0.06, -0.02, 0.033, 0.2, "kuaGlass_label", "kuaGlass_goldcap"), (0.0, -0.06, 0.033, 0.2, "kuaGlass_label", "kuaGlass_goldcap"),
+                (-0.08, 0.08, 0.042, 0.12, "kuaGlass_label", "kuaGlass_sdgreen"), (0.03, 0.09, 0.026, 0.12, "kuaGlass_blue", "kuaGlass_red"),
+                (0.04, 0.0, 0.02, 0.08, "kuaGlass_amber", "black_metal"), (0.14, 0.05, 0.02, 0.13, "kuaGlass_label", "kuaGlass_label")]
+        for x, z, r, hh, body, cap in cans:
+            out.append((body, cylinder([x, b, z], [x, b + hh * 0.85, z], r, 12)))
+            out.append((cap, cylinder([x, b + hh * 0.85, z], [x, b + hh, z], r * 0.8, 12)))
+        return out
+
+
+@dataclass
+class KuaGlassPipe:
+    """橫放在車床前的灰色 PVC 管（照片 #3300、#3876、#3888）：沿 x、中心高 y。"""
+
+    length: float = 0.6
+    y: float = 0.99
+    radius: float = 0.025
+
+    def parts(self) -> list[Part]:
+        L = self.length
+        return [("kuaGlass_pvc", trimesh.creation.annulus(r_min=self.radius - 0.004, r_max=self.radius, height=L, sections=20)
+                 .apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [0, 1, 0])).apply_translation([0, self.y, 0]))]
+
+
+@dataclass
+class KuaGlassBoschCase:
+    """BOSCH 灰色起子頭收納盒（照片 #3780、#3824）：深灰盒身、淺灰上蓋、紅色 BOSCH 標、前面兩個扣。正面朝 +z。"""
+
+    y0: float = 0.88
+
+    def parts(self) -> list[Part]:
+        b = self.y0
+        return [("kuaGlass_motor", box([0, b + 0.025, 0], [0.29, 0.05, 0.2])),
+                ("kuaGlass_lightgray", box([0, b + 0.06, 0], [0.28, 0.02, 0.19])),
+                ("kuaGlass_red", box([0.0, b + 0.071, -0.03], [0.09, 0.002, 0.025])),
+                ("black_metal", box([-0.08, b + 0.045, 0.101], [0.04, 0.03, 0.004])),
+                ("black_metal", box([0.08, b + 0.045, 0.101], [0.04, 0.03, 0.004]))]
+
+
+@dataclass
+class KuaGlassUnderDesk:
+    """深檯面左段底下的東西（照片 #3084、#3780）：地上一個黑色 BOSCH 工具箱（正面紅標）、上面一台深灰小機器、左後一個白色圓筒機、
+    右前方兩片斜靠在右牆下櫃正面（+x）的夾板。正面朝 +z。"""
+
+    def parts(self) -> list[Part]:
+        out: list[Part] = [("kuaGlass_pc", box([0.0, 0.16, 0.0], [0.42, 0.32, 0.3])),
+                           ("kuaGlass_red", box([0.05, 0.2, 0.152], [0.12, 0.04, 0.004])),
+                           ("kuaGlass_red", box([0.0, 0.33, 0.0], [0.2, 0.02, 0.03])),
+                           ("kuaGlass_bed", box([-0.05, 0.47, -0.04], [0.3, 0.26, 0.26])),
+                           ("kuaGlass_steel", cylinder([-0.05, 0.47, 0.09], [-0.05, 0.47, 0.13], 0.05, 16)),
+                           ("kuaGlass_ctrl", cylinder([-0.17, 0, -0.33], [-0.17, 0.32, -0.33], 0.14, 20))]
+        for x, z, w, hh, tilt in ((0.31, 0.5, 0.42, 0.6, 0.12), (0.26, 0.42, 0.32, 0.52, 0.2)):  # 斜靠在右牆下櫃正面（+x 側，深檯面開口右邊）
+            m = box([0, hh / 2, 0], [0.012, hh, w])
+            m.apply_transform(trimesh.transformations.rotation_matrix(-tilt, [0, 0, 1]))
+            m.apply_translation([x, 0, z])
+            out.append(("kuaGlass_plywood", m))
         return out
