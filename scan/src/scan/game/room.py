@@ -16,11 +16,12 @@ import trimesh
 from scan.game import furniture as F
 from scan.game.layout import Layout, measure, to_room, to_world
 from scan.game.materials import horizontal_patch, median_color, plane_patch, srgb_to_linear, tileable
-from scan.game.mesh import Mat, Parts, slab_geom, wall, wall_segments
+from scan.game.mesh import Mat, Parts, box, slab_geom, wall, wall_segments
 
 KINDS = {"DiningTable": F.DiningTable, "ShellChair": F.ShellChair, "BarTable": F.BarTable, "Carrel": F.Carrel, "BarStool": F.BarStool,
          "Banquette": F.Banquette, "Pendant": F.Pendant, "WallBoard": F.WallBoard, "PhotoBox": F.PhotoBox, "Workbench": F.Workbench,
          "MetalStool": F.MetalStool, "Counter": F.Counter, "GlassWall": F.GlassWall, "Block": F.Block, "RoundTable": F.RoundTable}
+KINDS.update(__import__("scan.game.props", fromlist=["discover"]).discover())
 NOT_FITTED = {"Pendant", "WallBoard", "GlassWall"}  # 不用掃描點擬合：吊燈掃描量不到，白板直接貼牆
 FURNITURE_ARGS = {"length", "width", "depth", "height", "y0", "seats", "mat", "top", "body"}  # 個別項目可以覆蓋的尺寸、材質
 ABSENT_CM = 10.0  # 推測的家具擬合後，表面離掃描點的中位距離（單向）還超過這麼多，判定那裡沒有東西
@@ -37,12 +38,71 @@ def world_frames(seg_dir: Path, step: int = 3):
     return [(s, row, world @ T) for s, row, T in match_frames([seg], camera_poses(seg_dir / "map.db"))[::step]]
 
 
+def load_spec(path: Path) -> dict:
+    """讀清單；includes（相對於清單的 glob，例如 "parts/*.json"）的片段依檔名順序合進來：types、colors 補沒有的，items、doors、not_seats 接在後面，
+    remove_ids 列的 id 從清單拿掉。
+    一件物件一個片段檔，好幾個人可以同時寫不同物件。"""
+    spec = json.loads(path.read_text())
+    for pat in spec.get("includes", []):
+        for f in sorted(path.parent.glob(pat)):
+            part = json.loads(f.read_text())
+            for key in ("types", "colors"):
+                spec.setdefault(key, {})
+                for k, v in part.get(key, {}).items():
+                    spec[key].setdefault(k, v)
+            for key in ("items", "doors", "not_seats"):
+                spec[key] = spec.get(key, []) + part.get(key, [])
+            drop = set(part.get("remove_ids", []))  # 片段做好的真物件取代主清單的佔位（照片方塊、推測的檯面）
+            spec["items"] = [it for it in spec["items"] if it.get("id") not in drop]
+    return spec
+
+
 def scene_frames(scene_dir: Path, step: int = 3):
     """合併場景：每段的 world_frames 再套「段 → 場景」的轉換。"""
     from scan.share import segment_to_scene
 
     seg_root = scene_dir.parent.parent / "段"
     return [(s, row, M @ T) for name, M in segment_to_scene(scene_dir, seg_root).items() for s, row, T in world_frames(seg_root / name, step)]
+
+
+DOOR_H = 2.05
+DOOR_DEPTH = 0.8  # 門口接通的地板往牆兩邊各伸多少（穿過兩道背對背的薄牆）
+
+
+def door_frame(L: Layout, d: dict):
+    """(門中心 xz, 沿牆方向（寬）, 開門那一側的方向)：門的本地 x 沿牆、本地 +z 是門板打開倒向的那一側。"""
+    x, z, yaw = item_world(L, d)
+    return np.array([x, z]), np.array([np.cos(yaw), -np.sin(yaw)]), np.array([np.sin(yaw), np.cos(yaw)])
+
+
+def door_rects(L: Layout, spec: dict, depth: float = DOOR_DEPTH):
+    """每扇門接通地板的長方形（世界 XZ 的 shapely）。"""
+    from shapely.geometry import Polygon
+
+    out = []
+    for d in spec.get("doors", []):
+        c, a, n = door_frame(L, d)
+        w = d.get("width", 0.9) / 2
+        out.append(Polygon([c - a * w - n * depth / 2, c + a * w - n * depth / 2, c + a * w + n * depth / 2, c - a * w + n * depth / 2]))
+    return out
+
+
+def door_parts(L: Layout, spec: dict, top_y: float) -> list:
+    """[(材質, 網格)]：門楣（門高到天花板，蓋住整段接通的通道）＋打開 90° 的門板（鉸鏈在 hinge 那側，倒向本地 +z）。"""
+    out = []
+    for d, rect in zip(spec.get("doors", []), door_rects(L, spec)):
+        c, a, n = door_frame(L, d)
+        w, h = d.get("width", 0.9), d.get("height", DOOR_H)
+        yaw = np.arctan2(n[0], n[1])
+        for m in slab_geom(rect, L.floor_y + h, top_y):
+            out.append((wall_zone(L, spec, c), m))
+        side = 1.0 if d.get("hinge", "right") == "right" else -1.0
+        hinge = c + a * side * (w / 2 - 0.03)
+        leaf = hinge + n * (w / 2)
+        out.append(("door_wood", box([leaf[0], L.floor_y + h / 2, leaf[1]], [0.04, h - 0.01, w - 0.06], yaw)))
+        grip = hinge + n * (w - 0.12)  # 門把：橫穿門板的短棒，在離鉸鏈遠的那一端
+        out.append(("black_metal", box([grip[0], L.floor_y + 1.0, grip[1]], [0.14, 0.03, 0.03], yaw)))
+    return out
 
 
 def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
@@ -60,7 +120,7 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
         out[key] = list(spec.get(key, []))
     out["colors"] = dict(spec.get("colors", {}))
     for mod in spec["modules"]:
-        ms = json.loads((base / mod["spec"]).read_text())
+        ms = load_spec(base / mod["spec"])
         M, yaw0, name = mats[mod["segment"]], ms["frame"]["yaw_deg"], mod["name"]
         turn = np.degrees(np.arctan2(M[0, 2], M[0, 0]))  # 段 → 場景繞 Y 轉幾度（place 的 yaw 慣例）
 
@@ -73,12 +133,15 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
         for t, d in ms["types"].items():
             out["types"][f"{name}/{t}"] = d
         for it in ms["items"]:
-            it = dict(it, type=f"{name}/{it['type']}", rot=round(float(it["rot"] + yaw0 - turn - L.yaw_deg), 2))
+            it = dict(it, type=f"{name}/{it['type']}", rot=round(float(it["rot"] + yaw0 - turn - L.yaw_deg), 2),
+                      axis=round(float(it.get("axis", 0.0) + yaw0 - turn - L.yaw_deg), 3))  # 模組的房間方向在場景座標裡轉了多少（整理用）
             it["u"], it["v"] = tf([it["u"], it["v"]])
             if "id" in it:
                 it["id"] = f"{name}-{it['id']}"
             out["items"].append(it)
         out["not_seats"] += [dict(n, **dict(zip("uv", tf([n["u"], n["v"]])))) for n in ms.get("not_seats", [])]
+        for d in ms.get("doors", []):
+            out.setdefault("doors", []).append(dict(d, **dict(zip("uv", tf([d["u"], d["v"]]))), rot=round(float(d["rot"] + yaw0 - turn - L.yaw_deg), 2)))
 
         def zone(z, zone_name):
             g = Polygon(z["poly"]) if "poly" in z else Polygon([(z.get("u_min", -1e3), z.get("v_min", -1e3)), (z.get("u_max", 1e3), z.get("v_min", -1e3)),
@@ -184,6 +247,51 @@ def fit_items(L: Layout, spec: dict, scan_pts, progress=print) -> dict:
     spec["removed"] = spec.get("removed", []) + gone
     spec["items"] = [it for it in spec["items"] if it not in gone]
     progress(f"擬合：{len(errs)} 件，表面離掃描點的中位距離 {np.nanmedian(errs) * 100:.1f} cm；推測的有 {len(gone)} 件掃描裡沒有，拿掉")
+    return spec
+
+
+SNAP_DEG = 20.0  # 跟房間方向差這麼多以內的轉角拉回 0／90／180／270
+ALIGN_M = 0.12  # 同類、同方向的家具，座標差這麼多以內排成一直線
+
+
+def _chain(vals: np.ndarray, gap: float) -> list[np.ndarray]:
+    """一維的值依序排，相鄰差 < gap 的歸同一群；回傳每群的索引。"""
+    order = np.argsort(vals)
+    groups, cur = [], [order[0]]
+    for a, b in zip(order[:-1], order[1:]):
+        if vals[b] - vals[a] < gap:
+            cur.append(b)
+        else:
+            groups.append(np.array(cur))
+            cur = [b]
+    return groups + [np.array(cur)]
+
+
+def tidy(spec: dict) -> dict:
+    """擬合後排整齊：轉角拉回房間方向的直角，同類同方向的家具座標相近的對成一排（擬合一件件微調，會差幾度、幾公分）。
+    合併場景裡每件的 axis 是它所屬模組的房間方向（在場景座標裡）；吊燈、貼牆的、標 free_rot 的不動。"""
+    spec = json.loads(json.dumps(spec))
+    movable = [it for it in spec["items"] if spec["types"][it["type"]]["kind"] not in NOT_FITTED and not it.get("wall") and not it.get("free_rot")]
+    for it in movable:
+        a = it.get("axis", 0.0)
+        r = it["rot"] - a
+        k = round(r / 90) * 90
+        if abs(r - k) < SNAP_DEG:
+            it["rot"] = round(a + k, 2)
+    groups: dict = {}
+    for it in movable:
+        groups.setdefault((it["type"], it.get("axis", 0.0), round(it["rot"] - it.get("axis", 0.0)) % 180), []).append(it)
+    for (_, a, _), its in groups.items():
+        if len(its) < 2:
+            continue
+        c, s_ = np.cos(np.radians(a)), np.sin(np.radians(a))
+        P = np.array([[it["u"], it["v"]] for it in its]) @ np.array([[c, -s_], [s_, c]])  # 轉到模組自己的房間方向
+        for k in range(2):
+            for g in _chain(P[:, k], ALIGN_M):
+                P[g, k] = P[g, k].mean()
+        Q = P @ np.array([[c, s_], [-s_, c]])
+        for it, (u, v) in zip(its, Q):
+            it["u"], it["v"] = round(float(u), 3), round(float(v), 3)
     return spec
 
 
@@ -338,6 +446,40 @@ def wall_texture(L: Layout, frames, tex_dir: Path, progress=print):
     return None
 
 
+def photo_box_mats(L: Layout, spec: dict, frames, tex_dir: Path, lookup=None, progress=print) -> dict:
+    """照片方塊的材質：正面截最正對的照片整張貼上，側面用照片中位色；截不到就整個用掃描色（沒給 lookup 用灰色）。"""
+    mats = {}
+    for it, parts_ in build_furniture(L, spec):
+        if spec["types"][it["type"]]["kind"] != "PhotoBox":
+            continue
+        t = dict(spec["types"][it["type"]])
+        t.pop("kind")
+        t.update({k: it[k] for k in FURNITURE_ARGS if k in it})
+        pb = F.PhotoBox(**t, key=f"photo_{it['id']}")
+        x, z, yaw = placement(L, it, F.PhotoBox, pb.depth)
+        T = trimesh.transformations.rotation_matrix(yaw, [0, 1, 0])
+        T[:3, 3] = [x, L.floor_y, z]
+        c, e1, e2 = pb.front()
+        c, e1, e2 = T[:3, :3] @ c + T[:3, 3], T[:3, :3] @ e1, T[:3, :3] @ e2
+        ppm = min(300, 1200 / max(pb.width, pb.height))
+        img, score = plane_patch(frames, c, e1, e2, pb.width, px=max(8, int(pb.width * ppm)), size_v=pb.height, px_v=max(8, int(pb.height * ppm)),
+                                 max_dist=max(2.6, 1.3 * max(pb.width, pb.height) + 0.8))
+        if img is None:
+            col = scan_color([m for _, m in parts_], lookup) if lookup is not None else None
+            col = np.asarray(it.get("srgb", col if col is not None else (0.6, 0.6, 0.6)))
+            mats[pb.key] = mats[f"{pb.key}_side"] = Mat(tuple(srgb_to_linear(col)))
+            progress(f"照片方塊 {it['id']}：找不到正對的照片，用顏色 {np.round(col, 2).tolist()}")
+            continue
+        pth = tex_dir / f"{pb.key.replace('/', '_')}.jpg"
+        cv2.imwrite(str(pth), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+        mats[pb.key] = Mat((1.0, 1.0, 1.0), texture=pth, uv_frame=(c - e1 * pb.width / 2 + e2 * pb.height / 2, e1, -e2, pb.width, pb.height))
+        side = np.asarray(it.get("srgb", np.median(img.reshape(-1, 3), 0)[::-1] / 255))
+        mats[f"{pb.key}_side"] = Mat(tuple(srgb_to_linear(side)))
+        progress(f"照片方塊 {it['id']}：正面 {pb.width:.2f}×{pb.height:.2f} m 從照片截（分數 {score:.0f}）")
+
+    return mats
+
+
 def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floor_nrm, parts: Parts, lookup, progress=print) -> dict[str, Mat]:
     tex_dir.mkdir(parents=True, exist_ok=True)
     mats = {"black_metal": Mat((0.02, 0.02, 0.02), roughness=0.45, metallic=0.7), "gold": Mat((0.75, 0.55, 0.2), roughness=0.3, metallic=1.0),
@@ -397,38 +539,11 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
             if kind == "floor" and "srgb" not in z:
                 mats[name] = mats["floor"]
 
-    # 照片方塊：正面截最正對的照片整張貼上，側面用照片中位色；截不到就整個用掃描色
-    for it, parts_ in build_furniture(L, spec):
-        if spec["types"][it["type"]]["kind"] != "PhotoBox":
-            continue
-        t = dict(spec["types"][it["type"]])
-        t.pop("kind")
-        t.update({k: it[k] for k in FURNITURE_ARGS if k in it})
-        pb = F.PhotoBox(**t, key=f"photo_{it['id']}")
-        x, z, yaw = placement(L, it, F.PhotoBox, pb.depth)
-        T = trimesh.transformations.rotation_matrix(yaw, [0, 1, 0])
-        T[:3, 3] = [x, L.floor_y, z]
-        c, e1, e2 = pb.front()
-        c, e1, e2 = T[:3, :3] @ c + T[:3, 3], T[:3, :3] @ e1, T[:3, :3] @ e2
-        ppm = min(300, 1200 / max(pb.width, pb.height))
-        img, score = plane_patch(frames, c, e1, e2, pb.width, px=max(8, int(pb.width * ppm)), size_v=pb.height, px_v=max(8, int(pb.height * ppm)),
-                                 max_dist=max(2.6, 1.3 * max(pb.width, pb.height) + 0.8))
-        if img is None:
-            col = scan_color([m for _, m in parts_], lookup)
-            col = np.asarray(it.get("srgb", col if col is not None else (0.6, 0.6, 0.6)))
-            mats[pb.key] = mats[f"{pb.key}_side"] = Mat(tuple(srgb_to_linear(col)))
-            progress(f"照片方塊 {it['id']}：找不到正對的照片，用顏色 {np.round(col, 2).tolist()}")
-            continue
-        pth = tex_dir / f"{pb.key.replace('/', '_')}.jpg"
-        cv2.imwrite(str(pth), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
-        mats[pb.key] = Mat((1.0, 1.0, 1.0), texture=pth, uv_frame=(c - e1 * pb.width / 2 + e2 * pb.height / 2, e1, -e2, pb.width, pb.height))
-        side = np.asarray(it.get("srgb", np.median(img.reshape(-1, 3), 0)[::-1] / 255))
-        mats[f"{pb.key}_side"] = Mat(tuple(srgb_to_linear(side)))
-        progress(f"照片方塊 {it['id']}：正面 {pb.width:.2f}×{pb.height:.2f} m 從照片截（分數 {score:.0f}）")
+    mats.update(photo_box_mats(L, spec, frames, tex_dir, lookup, progress))
 
     # 布料、皮革、長椅、牆、天花板：遊戲版表面附近的掃描顏色（掃描貼圖已處理遮擋，比直接拿照片取色穩；
     # 牆用照片正射截圖會截到長椅軟墊，先用單色）
-    fallback = {"fabric_green": (0.6, 0.65, 0.63), "leather_tan": (0.5, 0.42, 0.33), "fabric_light": (0.78, 0.8, 0.76), "wall": (0.6, 0.58, 0.58), "board_white": (0.88, 0.9, 0.9), "bench_wood": (0.55, 0.42, 0.3),
+    fallback = {"fabric_green": (0.6, 0.65, 0.63), "leather_tan": (0.5, 0.42, 0.33), "fabric_light": (0.78, 0.8, 0.76), "wall": (0.6, 0.58, 0.58), "board_white": (0.88, 0.9, 0.9), "bench_wood": (0.55, 0.42, 0.3), "door_wood": (0.62, 0.5, 0.38),
                 "ceiling0": (0.86, 0.86, 0.84), "ceiling1": (0.16, 0.22, 0.26)}
     picked = dict(spec.get("colors", {}))  # 清單裡看照片定的顏色優先（掃描與照片自動取色都會被陰影、背光帶偏）
     for z in spec.get("wall_zones", []) + spec.get("floor_zones", []):  # 分區顏色：沒指定就跟一般牆一樣從掃描取
@@ -453,7 +568,7 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     """seg_dir：段資料夾，或合併場景資料夾（有 場景.json：多房間格局、照片從每段錄影取）。"""
     from shapely.geometry import MultiPolygon, Point
 
-    spec = json.loads(instances.read_text())
+    spec = load_spec(instances)
     multi = (seg_dir / "場景.json").exists()
     progress("讀掃描、量格局")
     scan = trimesh.load(seg_dir / "模型" / "scene.glb", force="mesh")
@@ -469,16 +584,23 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
         progress(f"模組：{', '.join(m['name'] for m in json.loads(instances.read_text())['modules'])} → {len(spec['items'])} 件")
 
     spec = fit_items(L, spec, spts, progress)
-    spec = fit_items(L, add_seats(L, spec, spts, snrm, progress), spts, progress)
+    spec = tidy(fit_items(L, add_seats(L, spec, spts, snrm, progress), spts, progress))
     spec["frame"] = {"yaw_deg": L.yaw_deg, "floor_y": L.floor_y}  # 房間座標的定義：合併場景把這份當模組時用
     (out.parent / "instances.fit.json").write_text(json.dumps(spec, ensure_ascii=False, indent=1))
 
     P = Parts()
     top = max(h for _, h in L.ceilings) if L.ceilings else 2.6
+    if spec.get("doors"):  # 門口：地板接通一塊（牆會沿著它長出門框兩側），上面補門楣、放打開的門板
+        from shapely.geometry import Polygon as _Poly
+        from shapely.ops import unary_union
+
+        L.footprint = unary_union([L.footprint if L.footprint is not None else _Poly(L.outline), *door_rects(L, spec)]).buffer(0)
     for name, piece in floor_pieces(L, spec):
         for m in slab_geom(piece, L.floor_y - 0.05, L.floor_y):
             P.add(name, m)
     area = L.footprint if L.footprint is not None else L.outline
+    for mat, m in door_parts(L, spec, L.floor_y + top + 0.05):
+        P.add(mat, m)
     for a, b, n in wall_segments(area):
         P.add(wall_zone(L, spec, (a + b) / 2), wall(a, b, n, L.floor_y, L.floor_y + top + 0.05))
     for k, (poly, h) in enumerate(L.ceilings):

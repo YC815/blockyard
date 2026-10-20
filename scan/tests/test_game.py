@@ -128,3 +128,51 @@ def test_merge_modules_moves_items_like_the_segment_transform(tmp_path, monkeypa
     assert np.cos(yaw1 - (yaw0 + phi)) == pytest.approx(1.0, abs=1e-6)  # 朝向也跟著轉
     assert [z["name"] for z in spec["wall_zones"]] == ["A/wall"] and spec["wall_zones"][0]["srgb"] == [0.5, 0.5, 0.5]
     assert spec["floor_zones"][0]["name"] == "A/floor" and len(spec["floor_zones"][0]["patch"]) == 2
+
+
+def test_tidy_squares_rotations_and_lines_up_rows():
+    from scan.game.room import tidy
+
+    spec = {"types": {"chair": {"kind": "ShellChair"}, "lamp": {"kind": "Pendant"}},
+            "items": [{"type": "chair", "u": 1.0, "v": 0.0, "rot": 87.0}, {"type": "chair", "u": 1.08, "v": 0.6, "rot": 93.5},
+                      {"type": "chair", "u": 3.0, "v": 0.05, "rot": 45.0, "free_rot": True}, {"type": "lamp", "u": 0.0, "v": 0.0, "rot": 7.0},
+                      {"type": "chair", "u": 5.0, "v": 2.0, "rot": 33.0, "axis": 30.0}]}
+    out = tidy(spec)["items"]
+    assert out[0]["rot"] == 90 and out[1]["rot"] == 90
+    assert out[0]["u"] == out[1]["u"] == pytest.approx(1.04)  # 同一排
+    assert out[2]["rot"] == 45.0 and out[3]["rot"] == 7.0  # free_rot、吊燈不動
+    assert out[4]["rot"] == 30.0  # 依自己模組的方向拉直
+
+
+def test_door_opens_floor_and_hangs_open_leaf():
+    from shapely.geometry import Point, Polygon
+
+    from scan.game.layout import Layout
+    from scan.game.room import door_parts, door_rects
+
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [4, 0], [4, 3], [0, 3]], float))
+    spec = {"doors": [{"u": 2.0, "v": 0.0, "rot": 0, "width": 0.9}]}  # 牆 z = 0 上，本地 +z 朝房間裡
+    (rect,) = door_rects(L, spec)
+    assert rect.contains(Point(2.0, -0.3)) and rect.contains(Point(2.0, 0.3))  # 穿過牆接到外面
+    parts = door_parts(L, spec, 2.6)
+    leaf = [m for mat, m in parts if mat == "door_wood"][0]
+    ext = leaf.bounds[1] - leaf.bounds[0]
+    assert ext[0] < 0.06 and ext[2] > 0.8  # 打開 90°：垂直於牆、倒進房間
+    assert leaf.bounds[0][2] > -0.01
+    lintel = [m for mat, m in parts if mat == "wall"][0]
+    assert lintel.bounds[0][1] == pytest.approx(2.05) and lintel.bounds[1][1] == pytest.approx(2.6)
+
+
+def test_load_spec_merges_part_files_and_removes_placeholders(tmp_path):
+    import json
+
+    from scan.game.room import load_spec
+
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "i.json").write_text(json.dumps({"includes": ["parts/*.json"], "types": {"box": {"kind": "PhotoBox"}},
+                                                 "items": [{"type": "box", "id": "laser"}, {"type": "box", "id": "keep"}], "colors": {"a": {"srgb": [1, 0, 0]}}}))
+    (tmp_path / "parts" / "laser.json").write_text(json.dumps({"types": {"laser": {"kind": "Block"}}, "items": [{"type": "laser", "id": "laser_real"}],
+                                                               "colors": {"a": {"srgb": [0, 1, 0]}, "b": {"srgb": [0, 0, 1]}}, "remove_ids": ["laser"]}))
+    spec = load_spec(tmp_path / "i.json")
+    assert [it["id"] for it in spec["items"]] == ["keep", "laser_real"]
+    assert spec["colors"]["a"]["srgb"] == [1, 0, 0] and "b" in spec["colors"] and "laser" in spec["types"]

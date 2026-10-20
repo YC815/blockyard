@@ -169,6 +169,8 @@ FP_HOLE_M2 = 3.0  # 比這小的封閉空洞（桌子、櫃子底下沒掃到）
 FP_OPEN_M = 0.28  # 比這窄的凸出削掉（掃描邊緣的毛刺）
 FP_MIN_M2 = 2.0  # 比這小的孤立區塊丟掉
 FP_SIMPLIFY = 0.1
+CARVE_BANDS = ((1.2, 1.8), (1.9, 2.3))  # 兩段都有垂直面的格子是牆（一路高到天花板）：刻掉，隔開只隔一道薄牆的兩個空間。
+# 家具很少高過 1.9 m（自習桌隔板 1.35 m 不算）；門口上方只有門楣（只有高段），所以開著的門口不會被刻掉
 
 
 def _ring(c: np.ndarray, o: np.ndarray, wall_uv, wall_n) -> np.ndarray | None:
@@ -199,6 +201,15 @@ def footprint(pts, nrm, floor_y: float, yaw_deg: float):
     for i, c in enumerate(cs):
         if hier[0][i][3] >= 0 and cv2.contourArea(c) * FP_PX**2 < FP_HOLE_M2:
             cv2.drawContours(img, [c], -1, 255, -1)
+    vert = np.abs(nrm[:, 1]) < 0.3
+    wall_cells = np.ones((H, W), np.uint8)
+    for lo, hi in CARVE_BANDS:
+        band = np.zeros((H, W), np.uint8)
+        q = ((to_room(pts[vert & (h > lo) & (h < hi)][:, [0, 2]], yaw_deg) - o) / FP_PX).astype(int)
+        ok = (q[:, 0] >= 0) & (q[:, 0] < W) & (q[:, 1] >= 0) & (q[:, 1] < H)
+        band[q[ok, 1], q[ok, 0]] = 1
+        wall_cells &= band
+    img[cv2.dilate(wall_cells, np.ones((3, 3), np.uint8)) > 0] = 0
     k = int(FP_OPEN_M / FP_PX) | 1
     img = cv2.morphologyEx(img, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
     wall = (np.abs(nrm[:, 1]) < 0.2) & (h > 0.3) & (h < WALL_BAND[1])
