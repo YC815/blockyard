@@ -21,6 +21,12 @@ describe('parseSceneJson', () => {
     expect(() => parseSceneJson({ ...valid, lights: [[0, 1]] })).toThrow(/lights/);
   });
 
+  it('accepts an optional source (the scan a game version was made from) and rejects non-strings', () => {
+    expect(parseSceneJson({ ...valid, source: '段/20261019-120407_自主教室-01' }).source).toBe('段/20261019-120407_自主教室-01');
+    expect(parseSceneJson(valid).source).toBeUndefined();
+    expect(() => parseSceneJson({ ...valid, source: 3 })).toThrow(/source/);
+  });
+
   it('accepts a valid scene', () => {
     expect(parseSceneJson(valid).spawn.position).toEqual([1, 1.3, -2]);
   });

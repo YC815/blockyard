@@ -1,10 +1,10 @@
-import type { JobView, ProjectView, SceneView, SegmentView, State } from '../api-middleware';
+import type { GameView, JobView, ProjectView, SceneView, SegmentView, State } from '../api-middleware';
 import type { StepEta } from '../eta';
 import type { ImportInfo, PackMode, ZipCandidate } from '../projects';
 import './admin.css';
 
 // 管理頁（/ 沒帶 ?scene= 時顯示）：以專案為中心。上面切換／建立專案、匯入、打包；
-// 專案裡每一段錄影一張卡片（快速預覽、生成模型、勾選合併），合併出來的場景，工作紀錄；以及開終端機跑現場用的 .command。
+// 專案裡每一段錄影一張卡片（快速預覽、生成模型、勾選合併），合併出來的場景，遊戲版，工作紀錄；以及開終端機跑現場用的 .command。
 // 資料都從 /api/state 輪詢；有工作在跑時輪詢快一點。進度與預估完成時間是伺服器算的（eta.ts），這裡只負責顯示與倒數。
 
 type Child = Node | string | null | undefined | false;
@@ -986,6 +986,64 @@ function scenesSection(st: State, p: ProjectView): Child[] {
   ];
 }
 
+// ---- 遊戲版 ----
+
+/** 遊戲版的一行摘要：「9,948 面・40 件家具（推測 8 件）・拿掉 1 件」 */
+export function gameSummary(g: Pick<GameView, 'faces' | 'items' | 'unsure' | 'removed'>): string {
+  return [
+    g.faces !== null ? `${g.faces.toLocaleString()} 面` : '',
+    g.items !== null ? `${g.items} 件家具${g.unsure ? `（推測 ${g.unsure} 件）` : ''}` : '',
+    g.removed ? `拿掉 ${g.removed} 件` : '',
+  ]
+    .filter(Boolean)
+    .join('・');
+}
+
+/** 可以開的在前、模組在後，同一類照名字 */
+export function sortGames<T extends Pick<GameView, 'name' | 'module'>>(games: T[]): T[] {
+  return [...games].sort((a, b) => Number(a.module) - Number(b.module) || a.name.localeCompare(b.name));
+}
+
+function gamesSection(p: ProjectView): Child[] {
+  const games = sortGames(p.games);
+  if (!games.length) return [];
+  return [
+    sectionHead('遊戲版', `${p.name}/遊戲版・${games.filter((g) => !g.module).length} 個`),
+    h(
+      'div',
+      { class: 'panel list' },
+      ...games.map((g) =>
+        h(
+          'div',
+          { class: 'hrow' },
+          h(
+            'div',
+            { class: 'row' },
+            h('strong', { class: 'grow' }, g.name),
+            g.module ? tag('模組', 'muted') : g.model.exists ? null : tag('還沒建好', 'todo'),
+            g.updated ? h('span', { class: 'muted small' }, fmtTime(g.updated)) : null,
+          ),
+          gameSummary(g) ? h('div', { class: 'meta' }, h('span', {}, gameSummary(g))) : null,
+          g.module
+            ? h('div', { class: 'muted small' }, g.usedBy.length ? `給「${g.usedBy.join('」「')}」當模組，不能單獨開。` : '只有家具清單（instances.json），還沒建成模型，不能單獨開。')
+            : g.usedBy.length
+              ? h('div', { class: 'muted small' }, `也給「${g.usedBy.join('」「')}」當模組。`)
+              : null,
+          g.modules.length ? h('div', { class: 'chain plain small' }, h('span', { class: 'muted' }, '合併模組'), ...g.modules.map((m) => h('span', { class: 'chip-static' }, m))) : null,
+          g.sourceLabel ? h('div', { class: 'muted small' }, `參考掃描：${g.sourceLabel}${g.sourceId ? '' : '（找不到它的模型）'}`) : null,
+          h(
+            'div',
+            { class: 'buttons' },
+            g.model.exists ? h('a', { class: 'button primary', href: sceneUrl(g.model.id), target: '_blank' }, '開啟 ↗') : null,
+            g.model.exists && g.sourceId ? h('a', { class: 'button', href: sceneUrl(g.sourceId), target: '_blank' }, '開啟掃描版 ↗') : null,
+          ),
+        ),
+      ),
+    ),
+    h('p', { class: 'muted small' }, '遊戲版是用掃描當參考重建的輕量模型（方塊格局、參數化家具、照片貼圖），用 scan 指令建置。開啟後按 G 在遊戲版／掃描版之間切換（同位置、同視角），I 看家具清單，對準家具點一下看判斷依據。'),
+  ];
+}
+
 // ---- 合併 ----
 
 /** 預設場景名：各段名接起來，換掉不能用的字 */
@@ -1129,6 +1187,7 @@ function render(): void {
   const jobSig = active.map((j) => [j.id, j.status, j.kind, j.segment, j.name, Math.floor(j.eta.frac * 100)]);
   paint('segments', JSON.stringify([p?.name, p?.segments, jobSig, ui.mergeSel]), () => (p ? segmentsSection(s, p) : []));
   paint('scenes', JSON.stringify([p?.name, p?.scenes, jobSig]), () => (p ? scenesSection(s, p) : []));
+  paint('games', JSON.stringify([p?.name, p?.games]), () => (p ? gamesSection(p) : []));
   paint('merge', JSON.stringify([p?.name, p?.segments.map((x) => [x.folder, x.name, x.mergeable]), p?.scenes, ui.mergeSel]), () => (p ? mergeSection(p) : []));
 }
 
@@ -1175,7 +1234,7 @@ export function mountAdmin(root: HTMLElement): void {
     sec('start'),
     sec('field'),
     sec('now'),
-    h('div', { class: 'layout' }, h('div', { class: 'col' }, sec('segments')), h('div', { class: 'col' }, sec('merge'), sec('scenes'), sec('history'))),
+    h('div', { class: 'layout' }, h('div', { class: 'col' }, sec('segments')), h('div', { class: 'col' }, sec('merge'), sec('scenes'), sec('games'), sec('history'))),
     sec('toast'),
   );
   root.replaceChildren(page);

@@ -34,6 +34,11 @@ describe('infoText', () => {
     expect(text).not.toContain('第一人稱');
     expect(text).not.toContain('站');
   });
+
+  it('shows which version is on screen for game versions only', () => {
+    expect(infoText(60, { ...base, version: '掃描版' }).split('\n')[0]).toMatch(/｜掃描版$/);
+    expect(infoText(60, base)).not.toContain('版');
+  });
 });
 
 describe('HELP', () => {
@@ -84,5 +89,23 @@ describe('Hud notices', () => {
     expect(center.textContent).toBe('B');
     vi.advanceTimersByTime(5000);
     expect(center.textContent).toBe('B');
+  });
+});
+
+describe('Hud extra help', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('appends game-version keys after the usual help', () => {
+    const made: { textContent: string }[] = [];
+    vi.stubGlobal('document', {
+      createElement: () => {
+        const e = { textContent: '', className: '', id: '', hidden: false, append: vi.fn() };
+        made.push(e);
+        return e;
+      },
+      body: { append: vi.fn() },
+    });
+    const hud = new Hud({ append: vi.fn() } as unknown as HTMLElement);
+    hud.addHelp('G 切換遊戲版／掃描版');
+    expect(made[1].textContent).toBe(`${HELP}\nG 切換遊戲版／掃描版`);
   });
 });

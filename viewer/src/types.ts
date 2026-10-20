@@ -15,6 +15,8 @@ export interface SceneJson {
   shading?: 'baked' | 'lit';
   /** lit 時的點光源位置（例如吊燈），世界座標。 */
   lights?: Vec3[];
+  /** 遊戲版：用哪個掃描做的（相對專案資料夾的「段/<段>」或「場景/<場景>」），兩者同一套座標。舊的遊戲版沒有。 */
+  source?: string;
 }
 
 const bad = (msg: string) => new Error(`scene.json 格式錯誤：${msg}`);
@@ -34,5 +36,6 @@ export function parseSceneJson(data: unknown): SceneJson {
   if (!Array.isArray(d.tiles)) throw bad('tiles 應為陣列');
   if (d.shading !== undefined && d.shading !== 'baked' && d.shading !== 'lit') throw bad('shading 應為 baked 或 lit');
   if (d.lights !== undefined && !(Array.isArray(d.lights) && d.lights.every(isVec3))) throw bad('lights 應為座標陣列');
+  if (d.source !== undefined && typeof d.source !== 'string') throw bad('source 應為字串');
   return d as SceneJson;
 }

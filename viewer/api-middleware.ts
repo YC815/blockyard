@@ -6,7 +6,9 @@ import { type Eta, estimate, learn, type Model, PLAN, RateSampler, stepEstimate 
 import { type Job, type JobKind, type JobRunner, type JobSpec, type LogInfo, outputKey } from './jobs.ts';
 import {
   createProject,
+  type GameVersion,
   importCandidates,
+  listGameVersions,
   inspectZip,
   listMergedScenes,
   listProjects,
@@ -28,7 +30,7 @@ import {
 } from './projects.ts';
 
 // 管理頁的 API，掛在 /api（Connect 會把前綴剝掉）。資料以專案為中心（data/projects/<專案>/，見 docs/資料結構.md）：
-//   GET  /state                    專案列表、目前專案（段、場景）、工作（全部專案，含進度）
+//   GET  /state                    專案列表、目前專案（段、場景、遊戲版）、工作（全部專案，含進度）
 //   POST /projects                 建專案 { name, note? }，建好就切過去
 //   POST /current                  切換目前專案 { name }（寫 data/projects/.current）
 //   GET  /projects/<名>/size       每種打包各約多大
@@ -54,12 +56,18 @@ export interface SceneView extends MergedScene {
   labels: string[];
 }
 
+export interface GameView extends GameVersion {
+  /** 參考的掃描給人看的名字：段用段名、場景用場景名 */
+  sourceLabel: string | null;
+}
+
 export interface ProjectView {
   name: string;
   created: string | null;
   note: string;
   segments: SegmentView[];
   scenes: SceneView[];
+  games: GameView[];
 }
 
 export interface JobView extends Job {
@@ -234,6 +242,10 @@ export function collectState(runner: JobRunner, now = Date.now()): State {
         };
       }),
       scenes: listMergedScenes(dir, current).map((x) => ({ ...x, labels: x.segments.map((f) => names.get(f) ?? f) })),
+      games: listGameVersions(dir, current).map((g) => {
+        const m = g.source?.match(/^(段|場景)\/(.+)$/);
+        return { ...g, sourceLabel: m ? (m[1] === '段' ? `段「${names.get(m[2]) ?? m[2]}」` : `場景「${m[2]}」`) : null };
+      }),
     };
   }
 

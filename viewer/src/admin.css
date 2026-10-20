@@ -1033,3 +1033,7 @@ html.admin #hud {
   margin-right: 6px;
   color: var(--muted);
 }
+/* 沒有先後順序的（遊戲版的合併模組）：不畫箭頭 */
+.chain.plain .chip-static + .chip-static::before {
+  content: none;
+}

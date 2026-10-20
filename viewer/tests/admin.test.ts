@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtApprox, fmtClock, fmtDuration, fmtTime } from '../src/admin';
+import { fmtApprox, fmtClock, fmtDuration, fmtTime, gameSummary, sortGames } from '../src/admin';
 
 describe('admin formatting', () => {
   it('formats durations in Chinese', () => {
@@ -21,5 +21,21 @@ describe('admin formatting', () => {
     const now = new Date(2026, 9, 19, 9, 0).getTime();
     expect(fmtClock(new Date(2026, 9, 19, 10, 52).getTime(), now)).toBe('10:52');
     expect(fmtClock(new Date(2026, 9, 20, 0, 5).getTime(), now)).toBe('10/20 00:05');
+  });
+});
+
+describe('admin game versions', () => {
+  it('summarises faces, furniture, guessed and removed counts, leaving out what is unknown', () => {
+    expect(gameSummary({ faces: 9948, items: 40, unsure: 8, removed: 1 })).toBe(`${(9948).toLocaleString()} 面・40 件家具（推測 8 件）・拿掉 1 件`);
+    expect(gameSummary({ faces: null, items: 3, unsure: 0, removed: 0 })).toBe('3 件家具');
+    expect(gameSummary({ faces: null, items: null, unsure: 0, removed: 0 })).toBe('');
+  });
+  it('puts openable ones first and modules last', () => {
+    const list = [
+      { name: '跨域', module: true },
+      { name: '自主教室', module: false },
+      { name: '跨域合併', module: false },
+    ];
+    expect(sortGames(list).map((g) => g.name)).toEqual(['自主教室', '跨域合併', '跨域']);
   });
 });

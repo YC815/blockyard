@@ -35,3 +35,89 @@ canvas {
   font-size: 20px;
   text-shadow: 0 1px 3px #000;
 }
+/* 遊戲版：準星（滑鼠鎖定時才有，對準家具點一下看依據） */
+body.crosshair.locked::after {
+  content: '';
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+/* 遊戲版面板：右上角，切換鈕＋可收合的家具清單 */
+.game-panel {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.game-panel .switch {
+  display: block;
+  width: 100%;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: #2563eb;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.game-panel .switch:disabled {
+  background: #52525b;
+  cursor: wait;
+}
+.game-panel > details {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+}
+.game-panel summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.game-panel p {
+  margin: 6px 0;
+}
+.game-panel ul {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.game-panel .types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 0;
+  list-style: none;
+}
+.game-panel details.sub {
+  margin-top: 6px;
+}
+.game-panel details.sub summary {
+  font-weight: 400;
+  color: #fcd34d;
+}
+.game-panel .items li .from {
+  display: block;
+  color: #a1a1aa;
+}
+.game-panel .muted {
+  color: #a1a1aa;
+}
+.game-panel .picked {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+  white-space: pre-wrap;
+}

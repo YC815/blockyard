@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseFit, scanSourceId, summarizeFit } from './src/game.ts';
 
 // 讀寫 data/projects/ 的「專案＋段」結構（合約見 docs/資料結構.md）。jobs.ts 與 api-middleware.ts 共用。
 
@@ -238,6 +239,89 @@ export function listMergedScenes(projectsDir: string, project: string): MergedSc
     const rel = path.join(project, '場景', name);
     const rec = readJson(path.join(projectsDir, rel, '場景.json')) ?? {};
     return { name, segments: strings(rec.segments), created: str(rec.created), model: output(projectsDir, path.join(rel, '模型'), rec.model) };
+  });
+}
+
+// ---- 遊戲版（掃描當參考重建的輕量模型） ----
+
+export interface GameVersion {
+  /** 遊戲版/ 底下的資料夾名 */
+  name: string;
+  /** 模型/ 的狀態；成品在不在以 模型/scene.json 為準 */
+  model: Output;
+  /** 模型/scene.json 最後修改時間（ISO） */
+  updated: string | null;
+  /** 沒有成品，而且被合併的遊戲版當模組用，或只有 instances.json（沒有 模型/、instances.fit.json、modules）：不能單獨開 */
+  module: boolean;
+  /** 把這份當模組的遊戲版 */
+  usedBy: string[];
+  /** 這份合併了哪些模組 */
+  modules: string[];
+  /** scene.json 的 stats.renderFaces */
+  faces: number | null;
+  /** 家具件數：instances.fit.json 的 items，沒有就用 scene.json 的 stats.items */
+  items: number | null;
+  /** sure: false（推測的）件數 */
+  unsure: number;
+  /** 推測但掃描裡找不到、被拿掉的件數 */
+  removed: number;
+  /** 參考的掃描（「段/<段>」「場景/<場景>」）：scene.json 的 source，舊的沒有就用 instances.fit.json 記的段 */
+  source: string | null;
+  /** 參考的掃描模型的場景 ID；它的 scene.json 不在就是 null */
+  sourceId: string | null;
+}
+
+/** 模組：instances.json 的 modules[].spec（相對那份清單）指到的資料夾名，沒有 spec 用 name */
+function moduleNames(spec: Record<string, unknown>): string[] {
+  if (!Array.isArray(spec.modules)) return [];
+  return spec.modules
+    .map((m) => obj(m))
+    .map((m) => (typeof m.spec === 'string' ? path.basename(path.dirname(path.posix.normalize(`x/${m.spec}`))) : str(m.name)))
+    .filter((n): n is string => Boolean(n));
+}
+
+export function listGameVersions(projectsDir: string, project: string): GameVersion[] {
+  const root = path.join(projectsDir, project, '遊戲版');
+  const names = dirs(root).filter((n) => existsSync(path.join(root, n, 'instances.json')) || existsSync(path.join(root, n, '模型')));
+  const specs = new Map(names.map((n) => [n, readJson(path.join(root, n, 'instances.json')) ?? {}]));
+  const usedBy = new Map<string, string[]>();
+  for (const [n, spec] of specs) for (const m of moduleNames(spec)) usedBy.set(m, [...(usedBy.get(m) ?? []), n]);
+  return names.map((name) => {
+    const rel = path.join(project, '遊戲版', name);
+    const model = output(projectsDir, path.join(rel, '模型'), {});
+    const scene = model.exists ? (readJson(path.join(projectsDir, rel, '模型', 'scene.json')) ?? {}) : {};
+    const fitFile = path.join(projectsDir, rel, 'instances.fit.json');
+    const hasFit = existsSync(fitFile);
+    const fitRaw = readJson(fitFile); // 建置中可能寫到一半：讀不到就當沒有
+    const fit = parseFit(fitRaw);
+    const sum = summarizeFit(fit);
+    const spec = specs.get(name) ?? {};
+    const segment = fit.segment ?? (str(spec.segment) || null);
+    const source = str(scene.source) || (segment ? `段/${segment}` : null);
+    const sourceId = scanSourceId(project, str(scene.source) || null, segment);
+    let updated: string | null = null;
+    try {
+      if (model.exists) updated = statSync(path.join(projectsDir, rel, '模型', 'scene.json')).mtime.toISOString();
+    } catch {
+      // 剛好被換掉
+    }
+    const users = usedBy.get(name) ?? [];
+    const modules = moduleNames(spec);
+    return {
+      name,
+      model,
+      updated,
+      // 合併模組的清單（有 modules）還沒建也不是模組，是「還沒建好」
+      module: !model.exists && (users.length > 0 || (!model.dir && !hasFit && modules.length === 0)),
+      usedBy: users,
+      modules,
+      faces: num(obj(scene.stats).renderFaces),
+      items: fitRaw ? sum.items : num(obj(scene.stats).items),
+      unsure: sum.unsure,
+      removed: sum.removed,
+      source,
+      sourceId: sourceId && existsSync(path.join(projectsDir, sourceId, 'scene.json')) ? sourceId : null,
+    };
   });
 }
 
