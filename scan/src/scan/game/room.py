@@ -637,6 +637,10 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     progress("讀掃描、量格局")
     scan = trimesh.load(seg_dir / "模型" / "scene.glb", force="mesh")
     L = measure(scan, multi=multi)
+    if not multi and "yaw_deg" in spec.get("frame", {}):  # 房間座標以清單為準：掃描重建後自動量的方向會差零點幾度，清單裡的座標不能跟著轉
+        if abs(spec["frame"]["yaw_deg"] - L.yaw_deg) > 0.01:
+            progress(f"房間方向用清單的 {spec['frame']['yaw_deg']}°（這次量到 {L.yaw_deg}°）")
+        L.yaw_deg = spec["frame"]["yaw_deg"]
     from scan.game.layout import sample
 
     spts, snrm = sample(scan, 4_000_000 if multi else 1_500_000)

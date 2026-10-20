@@ -2,7 +2,7 @@
   layout.pkl：自動量的格局（地板高、房間方向、輪廓），look／scanbox／propview／floorpatch 的 <layout.pkl> 參數都用它
   plan.png：房間座標的俯視圖（掃描貼圖，2 m 以下），每公尺 40 px，格線每 1 m、邊上標 u（往右）、v（往下）
   plan.json：plan.png 左上角的 (u0, v0)、每公尺 px、段資料夾名，walltool 用
-清單（instances.json）的 frame.yaw_deg 要跟 layout.pkl 的 yaw_deg 一樣（印在最後）。"""
+空間已經有 instances.json 且寫了 frame.yaw_deg 就用它（scan game build 也是），沒有就用這次量到的，新清單照印出來的值寫。"""
 import json
 import pickle
 import subprocess
@@ -20,6 +20,12 @@ seg, space = Path(sys.argv[1]), Path(sys.argv[2])
 ref = space / "ref"
 ref.mkdir(parents=True, exist_ok=True)
 L = measure(trimesh.load(seg / "模型" / "scene.glb", force="mesh"))
+spec_path = space / "instances.json"
+yaw = json.loads(spec_path.read_text()).get("frame", {}).get("yaw_deg") if spec_path.exists() else None
+if yaw is not None:  # 已經有清單：房間座標以清單為準（掃描重建後自動量的方向會差零點幾度，片段裡的座標不能跟著轉）
+    if abs(yaw - L.yaw_deg) > 0.01:
+        print(f"房間方向用清單的 {yaw}°（這次量到 {L.yaw_deg}°）")
+    L.yaw_deg = yaw
 (ref / "layout.pkl").write_bytes(pickle.dumps(L))
 uv = to_room(L.outline, L.yaw_deg)
 u0, v0 = np.floor(uv.min(0)) - 1

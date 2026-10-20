@@ -134,6 +134,7 @@ scan/.venv/bin/python $T/fpview.py data/projects/<專案>/場景/<場景名> <�
 
 | 欄位 | 用途 |
 | --- | --- |
+| `frame.yaw_deg` | 房間座標的方向。寫了就固定（prep、build 都照它），掃描重建後座標不會跟著轉；新空間照 prep 印的值寫 |
 | `types.<名>.kind` | 家具類別（`furniture.py` 或 `props/`）；其他鍵是類別參數 |
 | item `u, v, rot` | 房間座標（公尺）。rot：0＝正面朝 +v，90＝朝 −u，−90＝朝 +u，180＝朝 −v |
 | item `fixed` | 量準的：不擬合、不排整齊 |
