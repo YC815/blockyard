@@ -438,7 +438,7 @@ def ceiling_pieces(L: Layout, spec: dict) -> list:
     area = L.footprint if L.footprint is not None else Polygon(L.outline)
     zones = [(z["name"], zone_poly(L, z).intersection(area), float(z["h"])) for z in spec.get("ceiling_zones", [])]
     cover = unary_union([g for _, g, _ in zones]) if zones else Polygon()
-    out = [(f"ceiling{k}", poly.difference(cover), h) for k, (poly, h) in enumerate(L.ceilings)]
+    out = [(f"ceiling{k}", poly.buffer(0).difference(cover), h) for k, (poly, h) in enumerate(L.ceilings)]  # 自動量的降板可能自相交
     return [(n, g, h) for n, g, h in out + zones if not g.is_empty]
 
 
