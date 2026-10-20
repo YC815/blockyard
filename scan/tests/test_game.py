@@ -101,3 +101,30 @@ def test_wall_zone_picks_material_by_room_region():
     assert wall_zone(L, spec, [0.0, 2.0]) == "wall_study"
     assert wall_zone(L, spec, [0.0, -1.0]) == "wall"
     assert wall_zone(L, {}, [0.0, 2.0]) == "wall"
+
+
+def test_merge_modules_moves_items_like_the_segment_transform(tmp_path, monkeypatch):
+    import json
+
+    import scan.share
+    from scan.game.layout import Layout
+    from scan.game.room import item_world, merge_modules
+
+    phi = np.radians(30)
+    M = trimesh.transformations.rotation_matrix(phi, [0, 1, 0])
+    M[:3, 3] = [2.0, 0.1, -1.0]
+    monkeypatch.setattr(scan.share, "segment_to_scene", lambda *a: {"段A": M})
+    mod = {"frame": {"yaw_deg": 20.0}, "region": [[-3, -3], [3, -3], [3, 3], [-3, 3]], "types": {"t": {"kind": "DiningTable"}},
+           "items": [{"type": "t", "u": 1.0, "v": 0.5, "rot": 15.0, "id": "a"}], "colors": {"wall": {"srgb": [0.5, 0.5, 0.5]}}, "floor_patch": [0.0, 0.0]}
+    (tmp_path / "m.json").write_text(json.dumps(mod))
+    Ls = Layout(floor_y=0.0, yaw_deg=-10.0, outline=np.zeros((0, 2)))
+    spec = merge_modules(tmp_path, {"modules": [{"name": "A", "segment": "段A", "spec": "m.json"}]}, Ls, tmp_path)
+    (it,) = spec["items"]
+    assert it["type"] == "A/t" and it["id"] == "A-a"
+    x0, z0, yaw0 = item_world(Layout(0.0, 20.0, np.zeros((0, 2))), mod["items"][0])
+    x1, z1, yaw1 = item_world(Ls, it)
+    q = M @ [x0, 0, z0, 1]
+    assert (x1, z1) == pytest.approx((q[0], q[2]), abs=1e-3)
+    assert np.cos(yaw1 - (yaw0 + phi)) == pytest.approx(1.0, abs=1e-6)  # 朝向也跟著轉
+    assert [z["name"] for z in spec["wall_zones"]] == ["A/wall"] and spec["wall_zones"][0]["srgb"] == [0.5, 0.5, 0.5]
+    assert spec["floor_zones"][0]["name"] == "A/floor" and len(spec["floor_zones"][0]["patch"]) == 2

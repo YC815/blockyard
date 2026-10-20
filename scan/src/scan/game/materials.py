@@ -18,13 +18,14 @@ def _project(K, T_wc, P):
     return u, v, z
 
 
-def plane_patch(frames, center, e1, e2, size: float, px: int = 512, max_dist: float = 2.6, top: int = 40):
-    """平面上以 center 為中心、沿 e1（影像右）、e2（影像下）各 size 公尺的正方形，正射截成 px×px（BGR）。
+def plane_patch(frames, center, e1, e2, size: float, px: int = 512, max_dist: float = 2.6, top: int = 40, size_v: float | None = None, px_v: int | None = None):
+    """平面上以 center 為中心、沿 e1（影像右）size 公尺、e2（影像下）size_v 公尺（預設同 size）的長方形，正射截成 px_v×px（BGR）。
     平面的正面是 e1 × e2 的反方向（相機要從那一側看）。挑：整塊在畫面內、距離 max_dist 內、九個點深度吻合（沒被擋住）、
     越正對越好、越清楚越好。回傳 (影像, 分數)；找不到回 (None, 0)。"""
     e1, e2 = np.asarray(e1, float), np.asarray(e2, float)
-    g = (np.arange(px) + 0.5) / px * size - size / 2
-    gu, gv = np.meshgrid(g, g)
+    size_v = size if size_v is None else size_v
+    px_v = px if px_v is None else px_v
+    gu, gv = np.meshgrid((np.arange(px) + 0.5) / px * size - size / 2, (np.arange(px_v) + 0.5) / px_v * size_v - size_v / 2)
     P = np.asarray(center, float) + gu[..., None] * e1 + gv[..., None] * e2
     face = -np.cross(e1, e2)  # 朝相機那一側
     corners = P[[0, 0, -1, -1], [0, -1, 0, -1]]
@@ -42,7 +43,7 @@ def plane_patch(frames, center, e1, e2, size: float, px: int = 512, max_dist: fl
     if not cands:
         return None, 0.0
     best, best_score = None, 0.0
-    check = P[[0, 0, 0, px // 2, px // 2, px // 2, -1, -1, -1], [0, px // 2, -1, 0, px // 2, -1, 0, px // 2, -1]]  # 九個點
+    check = P[[0, 0, 0, px_v // 2, px_v // 2, px_v // 2, -1, -1, -1], [0, px // 2, -1, 0, px // 2, -1, 0, px // 2, -1]]  # 九個點
     for frontal, i in sorted(cands, reverse=True)[:top]:
         seg, row, T = frames[i]
         # 遮擋檢查：九個點在深度圖上量到的距離要跟平面的距離一致，前面沒有東西擋著

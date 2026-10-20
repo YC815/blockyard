@@ -161,8 +161,8 @@ def share_segment(seg_dir: Path, out: Path, every_s: float = 1.0, progress=print
     return len(items)
 
 
-def share_scene(scene_dir: Path, seg_root: Path, out: Path) -> None:
-    """合併場景：模型＋每段「段 glTF 座標 → 場景 glTF 座標」。用兩邊 export 的 base 位姿（同一個時間戳記）推出來。"""
+def segment_to_scene(scene_dir: Path, seg_root: Path) -> dict[str, np.ndarray]:
+    """合併場景每段的「段 glTF 座標 → 場景 glTF 座標」4×4。用兩邊 export 的 base 位姿（同一個時間戳記）推出來。"""
     meta = json.loads((scene_dir / "場景.json").read_text())
     model = scene_dir / "模型"
     st_s, P_s = _base_poses(model)
@@ -181,8 +181,15 @@ def share_scene(scene_dir: Path, seg_root: Path, out: Path) -> None:
         spread = max(np.linalg.norm(a[:3, 3] - Am[:3, 3]) for a in A)
         if spread > 0.01:  # 合併是整段剛體搬過去，每一幀都該一樣
             raise RuntimeError(f"{name} 換到場景的矩陣不一致（差 {spread * 100:.1f} cm）")
-        mats[name] = np.round(world_s @ Am @ np.linalg.inv(world), 6).tolist()
-    _copy_model(model, out)
+        mats[name] = world_s @ Am @ np.linalg.inv(world)
+    return mats
+
+
+def share_scene(scene_dir: Path, seg_root: Path, out: Path) -> None:
+    """合併場景：模型＋每段「段 glTF 座標 → 場景 glTF 座標」。"""
+    meta = json.loads((scene_dir / "場景.json").read_text())
+    mats = {k: np.round(v, 6).tolist() for k, v in segment_to_scene(scene_dir, seg_root).items()}
+    _copy_model(scene_dir / "模型", out)
     (out / "segments.json").write_text(json.dumps({"order": meta["segments"], "segment_to_scene": mats}, ensure_ascii=False, indent=1))
 
 

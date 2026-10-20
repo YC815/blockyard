@@ -18,6 +18,7 @@ class Mat:
     roughness: float = 0.8
     metallic: float = 0.0
     emissive: tuple[float, float, float] = (0.0, 0.0, 0.0)  # 燈罩發光
+    uv_frame: tuple | None = None  # (左下角, 往右, 往上, 寬, 高)（世界）：整張貼圖剛好貼滿這個長方形（照片方塊的正面），不平鋪
 
     def pbr(self):
         tex = Image.open(self.texture).convert("RGB") if self.texture else None
@@ -41,7 +42,7 @@ class Parts:
         for name, ms in self.meshes.items():
             m = trimesh.util.concatenate(ms)
             mat = mats[name]
-            uv = box_uv(m, mat.tile)
+            uv = frame_uv(m, *mat.uv_frame) if mat.uv_frame else box_uv(m, mat.tile)
             m.visual = trimesh.visual.TextureVisuals(uv=uv, material=mat.pbr())
             sc.add_geometry(m, geom_name=name, node_name=name)
         return sc
@@ -74,6 +75,24 @@ def slab(poly_xz: np.ndarray, y0: float, y1: float) -> trimesh.Trimesh:
     return m
 
 
+def frame_uv(m: trimesh.Trimesh, origin, right, up, w: float, h: float) -> np.ndarray:
+    d = m.vertices - np.asarray(origin, float)
+    return np.c_[d @ np.asarray(right, float) / w, d @ np.asarray(up, float) / h]
+
+
+def slab_geom(area, y0: float, y1: float) -> list[trimesh.Trimesh]:
+    """shapely 幾何（世界 XZ，可有洞、可多塊）在 y0–y1 之間擠出的實心板。"""
+    out = []
+    for g in getattr(area, "geoms", [area]):
+        if g.area < 1e-4:
+            continue
+        m = trimesh.creation.extrude_polygon(g, y1 - y0)
+        m.vertices = np.c_[m.vertices[:, 0], m.vertices[:, 2] + y0, m.vertices[:, 1]]
+        m.invert() if m.volume < 0 else None
+        out.append(m)
+    return out
+
+
 def box(center, size, yaw: float = 0.0) -> trimesh.Trimesh:
     """世界座標的長方體：center（x, y, z）、size（寬 x、高 y、深 z，轉之前）、繞 Y 轉 yaw 弧度。"""
     m = trimesh.creation.box(extents=size)
@@ -87,23 +106,29 @@ def cylinder(p0, p1, r: float, sections: int = 12) -> trimesh.Trimesh:
     return trimesh.creation.cylinder(radius=r, segment=[p0, p1], sections=sections)
 
 
-def wall_segments(outline_xz: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """輪廓每一段 (a, b, 指向房間裡的單位法向量)，太短的略過。裡外用「中點往法向量走一點還在不在房間裡」判斷，不靠輪廓方向。"""
+def wall_segments(area) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """每一段牆 (a, b, 指向房間裡的單位法向量)，太短的略過。area：輪廓（N×2）或 shapely 幾何（多房間：外圈＋每個洞的邊都是牆）。
+    裡外用「中點往法向量走一點還在不在房間裡」判斷，不靠輪廓方向。"""
     from shapely.geometry import Point, Polygon
 
-    room = Polygon(outline_xz)
+    if isinstance(area, np.ndarray):
+        room, rings = Polygon(area), [area]
+    else:
+        room = area
+        rings = [np.array(r.coords)[:-1] for g in getattr(area, "geoms", [area]) for r in (g.exterior, *g.interiors)]
     out = []
-    n = len(outline_xz)
-    for i in range(n):
-        a, b = outline_xz[i], outline_xz[(i + 1) % n]
-        d = b - a
-        L = np.linalg.norm(d)
-        if L < 1e-3:
-            continue
-        nrm = np.array([d[1], -d[0]]) / L
-        if not room.contains(Point(*((a + b) / 2 + nrm * 0.02))):
-            nrm = -nrm
-        out.append((a, b, nrm))
+    for ring in rings:
+        n = len(ring)
+        for i in range(n):
+            a, b = ring[i], ring[(i + 1) % n]
+            d = b - a
+            L = np.linalg.norm(d)
+            if L < 1e-3:
+                continue
+            nrm = np.array([d[1], -d[0]]) / L
+            if not room.contains(Point(*((a + b) / 2 + nrm * 0.02))):
+                nrm = -nrm
+            out.append((a, b, nrm))
     return out
 
 

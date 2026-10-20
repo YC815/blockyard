@@ -213,6 +213,89 @@ class WallBoard:
         return out
 
 
+@dataclass
+class Workbench:
+    """工作桌：方管桌腳、桌面下一圈框、離地 15 cm 一層下層板（照片跨域 #1836、#2532：黑色長桌）。top：桌面與下層板的材質名。"""
+
+    width: float = 2.4
+    depth: float = 1.2
+    height: float = 0.85
+    top_t: float = 0.03
+    leg: float = 0.05
+    shelf: bool = True
+    top: str = "black_top"
+
+    def parts(self) -> list[Part]:
+        w, d, h, t, g = self.width, self.depth, self.height, self.top_t, self.leg
+        out: list[Part] = [(self.top, box([0, h - t / 2, 0], [w, t, d]))]
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                out.append(("black_metal", box([sx * (w / 2 - g / 2), (h - t) / 2, sz * (d / 2 - g / 2)], [g, h - t, g])))
+        out += [("black_metal", box([0, h - t - 0.03, sz * (d / 2 - g / 2)], [w - g, 0.06, g])) for sz in (-1, 1)]
+        out += [("black_metal", box([sx * (w / 2 - g / 2), h - t - 0.03, 0], [g, 0.06, d - g])) for sx in (-1, 1)]
+        if self.shelf:
+            out.append((self.top, box([0, 0.15, 0], [w - 2 * g, 0.02, d - 2 * g])))
+        return out
+
+
+@dataclass
+class Counter:
+    """靠牆檯面：下櫃（body）＋往前凸 2 cm 的檯面板（top），底部 8 cm 踢腳內縮（照片跨域 #72、#6216：灰色檯面、木紋下櫃）。沿 x 長 length，靠牆側 −z。"""
+
+    length: float = 2.4
+    depth: float = 0.6
+    height: float = 0.9
+    top: str = "counter_top"
+    body: str = "cabinet_wood"
+
+    def parts(self) -> list[Part]:
+        L, d, h = self.length, self.depth, self.height
+        return [(self.top, box([0, h - 0.02, 0.01], [L, 0.04, d + 0.02])),
+                (self.body, box([0, (h - 0.04 + 0.08) / 2, -0.02], [L, h - 0.04 - 0.08, d - 0.04])),
+                ("black_metal", box([0, 0.04, -0.06], [L, 0.08, d - 0.12]))]
+
+
+@dataclass
+class MetalStool:
+    """金屬方凳（Tolix 款）：方座面、四支往外斜的腳、腳間一圈橫桿（照片跨域 #2532：黑色、黃色）。mat：顏色材質名。"""
+
+    seat_h: float = 0.46
+    width: float = 0.33
+    mat: str = "stool_black"
+
+    def parts(self) -> list[Part]:
+        h, w = self.seat_h, self.width
+        out: list[Part] = [(self.mat, box([0, h - 0.015, 0], [w, 0.03, w]))]
+        for sx in (-1, 1):
+            for sz in (-1, 1):
+                top = np.array([sx * (w / 2 - 0.03), h - 0.03, sz * (w / 2 - 0.03)])
+                foot = np.array([sx * (w / 2 + 0.03), 0.0, sz * (w / 2 + 0.03)])
+                out.append((self.mat, cylinder(top, foot, 0.014, 8)))
+        ring = [np.array([sx * (w / 2 + 0.01), 0.22, sz * (w / 2 + 0.01)]) for sx, sz in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        out += [(self.mat, cylinder(ring[i], ring[(i + 1) % 4], 0.008, 6)) for i in range(4)]
+        return out
+
+
+@dataclass
+class PhotoBox:
+    """照片方塊：外形是一個方塊，正面（+z）整張貼錄影裡最正對的照片，側面用照片的中位色。
+    機器、櫃子、書櫃、黑板這類款式太多、不值得寫參數化模型的東西用它。y0：底部離地（掛牆的板子）。"""
+
+    width: float = 1.0
+    depth: float = 0.6
+    height: float = 1.0
+    y0: float = 0.0
+    key: str = "photo"  # 材質名：正面 key、其他面 key_side（組房間時用清單的 id）
+
+    def parts(self) -> list[Part]:
+        w, d, h, y0 = self.width, self.depth, self.height, self.y0
+        return [(f"{self.key}_side", box([0, y0 + h / 2, 0], [w, h, d])), (self.key, box([0, y0 + h / 2, d / 2 + 0.002], [w, h, 0.004]))]
+
+    def front(self):
+        """正面在家具座標的 (中心, 往右, 往下)：plane_patch 用（從正前方看，右手邊是 +x）。"""
+        return np.array([0, self.y0 + self.height / 2, self.depth / 2 + 0.004]), np.array([1.0, 0, 0]), np.array([0, -1.0, 0])
+
+
 def place(parts: list[Part], x: float, z: float, yaw: float, floor_y: float) -> list[Part]:
     """家具座標 → 世界：繞 Y 轉 yaw（弧度），原點放到 (x, floor_y, z)。"""
     T = trimesh.transformations.rotation_matrix(yaw, [0, 1, 0])

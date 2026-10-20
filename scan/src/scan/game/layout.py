@@ -19,6 +19,7 @@ class Layout:
     yaw_deg: float  # 房間主方向：把 XZ 轉 −yaw 後牆跟軸對齊
     outline: np.ndarray  # 牆的內側輪廓（世界 XZ，逆時針，N×2）
     ceilings: list = field(default_factory=list)  # [(shapely 多邊形（世界 XZ）, 離地高度)]，低到高
+    footprint: object = None  # 多房間（合併場景）：整個地板範圍（shapely，世界 XZ，可有洞）；單間是 None，用 outline
 
 
 def sample(mesh: trimesh.Trimesh, n: int = 2_000_000, seed: int = 0):
@@ -163,7 +164,65 @@ def wall_outline(pts, nrm, floor_y: float, yaw_deg: float) -> np.ndarray:
     return to_world(_vertices(edges), yaw_deg)
 
 
-def ceilings(pts, nrm, floor_y: float, outline: np.ndarray, yaw_deg: float, levels: int = 2):
+FP_PX = 0.04  # 多房間平面圖一格幾公尺
+FP_HOLE_M2 = 3.0  # 比這小的封閉空洞（桌子、櫃子底下沒掃到）填掉
+FP_OPEN_M = 0.28  # 比這窄的凸出削掉（掃描邊緣的毛刺）
+FP_MIN_M2 = 2.0  # 比這小的孤立區塊丟掉
+FP_SIMPLIFY = 0.1
+
+
+def _ring(c: np.ndarray, o: np.ndarray, wall_uv, wall_n) -> np.ndarray | None:
+    """平面圖輪廓（像素）→ 房間座標折線：簡化、接近軸向的邊拉直並貼到牆面點，弧形留成折線。"""
+    c = cv2.approxPolyDP(c, FP_SIMPLIFY / FP_PX, True)[:, 0].astype(float) * FP_PX + o
+    if len(c) < 3:
+        return None
+    return _vertices(snap_to_walls(_edges(c), wall_uv, wall_n))
+
+
+def footprint(pts, nrm, floor_y: float, yaw_deg: float):
+    """多房間的地板範圍（世界 XZ 的 shapely 幾何）：地板＋1.3 m 以下的朝上面（桌面、椅面）畫平面圖，填掉家具底下的小洞，
+    削毛刺、丟碎塊。隔間牆、書櫃島沒有地板 → 留成邊界或洞，邊界就是牆。門口有地板，所以房間之間走得過去。"""
+    from shapely import affinity
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    h = pts[:, 1] - floor_y
+    base = ((nrm[:, 1] > 0.8) & (h > -0.1) & (h < 1.3)) | ((h > -0.1) & (h < 0.08))
+    uv = to_room(pts[base][:, [0, 2]], yaw_deg)
+    o = uv.min(0) - 1.0
+    W, H = ((uv.max(0) - o) / FP_PX).astype(int) + 50
+    img = np.zeros((H, W), np.uint8)
+    ij = ((uv - o) / FP_PX).astype(int)
+    img[ij[:, 1], ij[:, 0]] = 255
+    img = cv2.morphologyEx(img, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    cs, hier = cv2.findContours(img, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    for i, c in enumerate(cs):
+        if hier[0][i][3] >= 0 and cv2.contourArea(c) * FP_PX**2 < FP_HOLE_M2:
+            cv2.drawContours(img, [c], -1, 255, -1)
+    k = int(FP_OPEN_M / FP_PX) | 1
+    img = cv2.morphologyEx(img, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    wall = (np.abs(nrm[:, 1]) < 0.2) & (h > 0.3) & (h < WALL_BAND[1])
+    wall_uv, wall_n = to_room(pts[wall][:, [0, 2]], yaw_deg), to_room(nrm[wall][:, [0, 2]], yaw_deg)
+    cs, hier = cv2.findContours(img, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
+    polys = []
+    for i, c in enumerate(cs):
+        if hier[0][i][3] >= 0 or cv2.contourArea(c) * FP_PX**2 < FP_MIN_M2:
+            continue
+        shell = _ring(c, o, wall_uv, wall_n)
+        holes = []
+        j = hier[0][i][2]
+        while j >= 0:
+            r = _ring(cs[j], o, wall_uv, wall_n)
+            if r is not None and abs(cv2.contourArea(cs[j])) * FP_PX**2 >= 0.05:
+                holes.append(r)
+            j = hier[0][j][0]
+        if shell is not None:
+            polys.append(Polygon(shell, holes).buffer(0))
+    g = unary_union(polys)
+    return affinity.rotate(g, yaw_deg, origin=(0, 0), use_radians=False)
+
+
+def ceilings(pts, nrm, floor_y: float, outline: np.ndarray, yaw_deg: float, levels: int = 2, area=None):
     """朝下的面每 10 cm 一格取高度，分成 levels 層（1-D k-means）。最低一層是整個房間扣掉較高的區域。
     回傳 [(shapely 多邊形（世界 XZ）, 離地高度)]，低到高。"""
     from shapely.geometry import Polygon
@@ -178,7 +237,12 @@ def ceilings(pts, nrm, floor_y: float, outline: np.ndarray, yaw_deg: float, leve
         lab = np.argmin(np.abs(h[:, None] - centers[None]), 1)
         centers = np.array([np.median(h[lab == k]) if (lab == k).any() else centers[k] for k in range(levels)])
     order = np.argsort(centers)
-    room = Polygon(to_room(outline, yaw_deg))
+    if area is not None:
+        from shapely import affinity
+
+        room = affinity.rotate(area, -yaw_deg, origin=(0, 0), use_radians=False)
+    else:
+        room = Polygon(to_room(outline, yaw_deg))
     cell = 0.1
     o = uv.min(0) - 0.3
     W, H = ((uv.max(0) - o) / cell).astype(int) + 4
@@ -202,9 +266,15 @@ def ceilings(pts, nrm, floor_y: float, outline: np.ndarray, yaw_deg: float, leve
     return [(world(g), hh) for g, hh in out if not g.is_empty]
 
 
-def measure(mesh: trimesh.Trimesh) -> Layout:
-    pts, nrm = sample(mesh)
+def measure(mesh: trimesh.Trimesh, multi: bool = False) -> Layout:
+    """multi：合併場景（好幾間房間＋走廊）：牆是整個地板範圍的所有邊界（含柱子、書櫃島的洞），不是一圈外輪廓。"""
+    pts, nrm = sample(mesh, 3_000_000 if multi else 2_000_000)
     fy = floor_height(pts, nrm)
     yaw = main_yaw(nrm)
-    outline = wall_outline(pts, nrm, fy, yaw)
-    return Layout(fy, yaw, outline, ceilings(pts, nrm, fy, outline, yaw))
+    if not multi:
+        outline = wall_outline(pts, nrm, fy, yaw)
+        return Layout(fy, yaw, outline, ceilings(pts, nrm, fy, outline, yaw))
+    fp = footprint(pts, nrm, fy, yaw)
+    main = max(getattr(fp, "geoms", [fp]), key=lambda g: g.area)
+    outline = np.array(main.exterior.coords)[:-1]
+    return Layout(fy, yaw, outline, ceilings(pts, nrm, fy, outline, yaw, area=fp), footprint=fp)
