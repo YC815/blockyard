@@ -1,3 +1,4 @@
+import json
 import numpy as np
 import pytest
 import trimesh
@@ -233,3 +234,16 @@ def test_kind_label_is_first_phrase_of_docstring():
 
     assert kind_label("DiningTable") and "：" not in kind_label("DiningTable")
     assert kind_label("NoSuchKind") == ""
+
+
+def test_walls_from_part_file_with_holes(tmp_path):
+    from scan.game.layout import Layout
+    from scan.game.room import apply_walls, load_spec
+
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "parts" / "walls.json").write_text(json.dumps({"walls": [[0, 0], [4, 0], [4, 4], [0, 4]], "wall_holes": [[[1, 1], [2, 1], [2, 2], [1, 2]]]}))
+    (tmp_path / "i.json").write_text(json.dumps({"includes": ["parts/*.json"], "types": {}, "items": []}))
+    spec = load_spec(tmp_path / "i.json")
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [9, 0], [9, 9], [0, 9]], float), ceilings=[])
+    apply_walls(L, spec)
+    assert L.footprint.area == pytest.approx(15)

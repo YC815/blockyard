@@ -56,7 +56,7 @@ def world_frames(seg_dir: Path, step: int = 3):
 
 def load_spec(path: Path) -> dict:
     """讀清單；includes（相對於清單的 glob，例如 "parts/*.json"）的片段依檔名順序合進來：types、colors 補沒有的，items、doors、not_seats 接在後面，
-    remove_ids 列的 id 從清單拿掉，override_types 直接換掉同名類型的定義。
+    remove_ids 列的 id 從清單拿掉，override_types 直接換掉同名類型的定義，walls／wall_holes（手寫牆線）蓋過清單的。
     一件物件一個片段檔，好幾個人可以同時寫不同物件。"""
     spec = json.loads(path.read_text())
     for pat in spec.get("includes", []):
@@ -68,6 +68,7 @@ def load_spec(path: Path) -> dict:
                     spec[key].setdefault(k, v)
             for key in ("items", "doors", "not_seats", "ceiling_zones"):
                 spec[key] = spec.get(key, []) + part.get(key, [])
+            spec.update({k: part[k] for k in ("walls", "wall_holes") if k in part})
             spec["types"].update(part.get("override_types", {}))  # 換掉既有類型的定義（自主教室的椅子換成精修版）
             drop = set(part.get("remove_ids", []))  # 片段做好的真物件取代主清單的佔位（照片方塊、推測的檯面）
             spec["items"] = [it for it in spec["items"] if it.get("id") not in drop]
@@ -180,7 +181,8 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
         out["wall_zones"].append(zone(dict(whole, **({"srgb": wall_c["srgb"], "from": wall_c.get("from", "")} if wall_c else {})), f"{name}/wall"))
         out["floor_zones"].append(zone(dict(whole, **({"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor"))
         if "walls" in ms:
-            out.setdefault("wall_outlines", []).append({"name": name, "region": [tf(c) for c in ms["region"]], "poly": [tf(c) for c in ms["walls"]]})
+            out.setdefault("wall_outlines", []).append({"name": name, "region": [tf(c) for c in ms["region"]], "poly": [tf(c) for c in ms["walls"]],
+                                                        "holes": [[tf(c) for c in h] for h in ms.get("wall_holes", [])]})
         for k, c in ms.get("colors", {}).items():
             if k != "wall" and not k.startswith("ceiling"):  # 天花板是整個場景一起的，模組的不往上帶
                 out["colors"].setdefault(k, c)
@@ -188,12 +190,12 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
 
 
 def apply_walls(L: Layout, spec: dict) -> None:
-    """清單手寫的牆線（房間座標多邊形，牆的內側）蓋過自動量的格局。單段的 walls 換掉整個格局；合併場景裡模組的 walls 換掉它 region 裡的格局
+    """清單手寫的牆線（walls：房間座標多邊形，牆的內側；wall_holes：裡面實心的牆、柱子）蓋過自動量的格局。單段的 walls 換掉整個格局；合併場景裡模組的 walls 換掉它 region 裡的格局
     （高櫃、機台在掃描裡跟牆分不開，自動量會刻出假牆、量歪牆線）。"""
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
 
-    outs = spec.get("wall_outlines", []) + ([{"poly": spec["walls"]}] if "walls" in spec else [])
+    outs = spec.get("wall_outlines", []) + ([{"poly": spec["walls"], "holes": spec.get("wall_holes", [])}] if "walls" in spec else [])
     if not outs:
         return
     world = lambda pts: Polygon(to_world(np.asarray(pts, float), L.yaw_deg)).buffer(0)
@@ -201,7 +203,8 @@ def apply_walls(L: Layout, spec: dict) -> None:
     for o in outs:
         rest = rest.difference(world(o["region"])) if "region" in o else Polygon()
     rest = rest.buffer(-0.15, join_style="mitre").buffer(0.15, join_style="mitre")  # 切剩的細條不要（直角保持直角）
-    L.footprint = unary_union([rest, *[world(o["poly"]) for o in outs]]).buffer(0)
+    rooms = [world(o["poly"]).difference(unary_union([world(h) for h in o.get("holes", [])])) for o in outs]  # holes：房間裡的實心牆、柱子
+    L.footprint = unary_union([rest, *rooms]).buffer(0)
 
 
 def item_world(L: Layout, it: dict):
