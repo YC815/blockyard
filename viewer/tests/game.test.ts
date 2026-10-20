@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { distanceTo, fitText, gameOf, itemLabel, itemText, nearestItem, parseFit, scanSourceId, summarizeFit, toRoom, toWorld } from '../src/game';
+import { distanceTo, fitText, nearbyItems, gameOf, itemLabel, itemText, nearestItem, parseFit, scanSourceId, summarizeFit, toRoom, toWorld } from '../src/game';
 
 // 照 data/projects/學校/遊戲版/自主教室/instances.fit.json 的樣子縮小
 const fit = {
@@ -123,5 +123,17 @@ describe('text', () => {
     expect(itemText(chair)).toBe('椅子（chair）｜推測的\n依據：平面圖 7 號桌下方');
     expect(fitText(null)).toBe('');
     expect(fitText({ before_cm: 3, after_cm: 3, shift_cm: 0, turn_deg: 0 })).toBe('跟掃描差 3→3 cm');
+  });
+});
+
+describe('nearbyItems', () => {
+  it('lists items within reach, nearest first, capped', () => {
+    const f = parseFit(fit);
+    expect(nearbyItems(f.items, 0.5, 0).map((x) => [x.item.type, +x.dist.toFixed(3)])).toEqual([
+      ['table', 0.14],
+      ['chair', 0.275],
+    ]);
+    expect(nearbyItems(f.items, 0.5, 0, 0.6, 1)).toHaveLength(1);
+    expect(nearbyItems(f.items, 9, 9)).toEqual([]);
   });
 });

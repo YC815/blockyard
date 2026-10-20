@@ -11,6 +11,8 @@ export interface FitStats {
 }
 
 export interface FitItem {
+  /** 清單的 id（合併場景是「模組名-id」）；沒寫是 '' */
+  id: string;
   type: string;
   /** types 裡的 kind（DiningTable、ShellChair…），清單沒寫是 '' */
   kind: string;
@@ -56,6 +58,7 @@ function parseItem(raw: unknown, types: Record<string, unknown>): FitItem | null
   const dim = (k: string) => num(it[k]) ?? num(t[k]);
   const f = obj(it.fit);
   return {
+    id: str(it.id),
     type: it.type,
     kind: str(t.kind),
     label: str(t.label),
@@ -211,6 +214,16 @@ export function nearestItem(items: FitItem[], u: number, v: number, maxDist = 0.
     }
   }
   return best;
+}
+
+/** 點到的位置附近的家具（佔地離它 maxDist 以內），近的在前，最多 n 件：回報時一起記下來，agent 不用再猜是哪一件 */
+export function nearbyItems(items: FitItem[], u: number, v: number, maxDist = 0.6, n = 3): { item: FitItem; dist: number }[] {
+  return items
+    .map((item) => ({ item, dist: distanceTo(item, u, v), center: Math.hypot(u - item.u, v - item.v) }))
+    .filter((x) => x.dist <= maxDist)
+    .sort((a, b) => a.dist - b.dist || a.center - b.center)
+    .slice(0, n)
+    .map(({ item, dist }) => ({ item, dist }));
 }
 
 /** 擬合結果一句話：「跟掃描差 6.3→6.1 cm、移 2.8 cm、轉 -7.5°、表面離掃描 6.1 cm」（presence＝家具表面到最近掃描點的中位距離，大＝那裡可能沒東西） */

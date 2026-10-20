@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { type Eta, estimate, learn, type Model, PLAN, RateSampler, stepEstimate } from './eta.ts';
 import { type Job, type JobKind, type JobRunner, type JobSpec, type LogInfo, outputKey } from './jobs.ts';
+import { addNote, notesDir, updateNote } from './notes.ts';
 import {
   createProject,
   type GameVersion,
@@ -45,6 +46,8 @@ import {
 //   GET  /imports                  data/exports/ 與 ~/Downloads/ 裡的 .zip
 //   POST /imports/inspect          看 zip 裡有什麼、和本地哪裡衝突 { zip }
 //   POST /launch/<名>              開終端機跑 scripts/ 的 record／doctor.command（要 sudo 與鍵盤互動，不在伺服器裡跑）
+//   POST /notes                    遊戲版插旗回報 { project, game, text, camera, hit, items, version, image（JPEG data URL） }（見 notes.ts）
+//   POST /notes/update             { project, game, id, action: 'reply' | 'done' | 'reopen' | 'delete', text? }
 
 export interface SegmentView extends SegmentInfo {
   /** 排工作的話預計要幾秒（照之前的工作按幀數比例；先做過預覽的話正式模型會沿用前 3 步） */
@@ -293,13 +296,13 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+function readBody(req: IncomingMessage, limit = 65536): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => {
       size += c.length;
-      if (size > 65536) {
+      if (size > limit) {
         reject(bad('內容太大'));
         req.destroy();
         return;
@@ -452,6 +455,15 @@ export function apiHandler(opts: ApiOptions) {
             queued.push(enqueue(runner, spec));
           }
           return send(res, 201, { queued: queued.length });
+        }
+        if (url === '/notes' || url === '/notes/update') {
+          const body = await readBody(req, 8 << 20); // 截圖
+          try {
+            const dir = notesDir(runner.projectsDir, body.project, body.game);
+            return send(res, url === '/notes' ? 201 : 200, url === '/notes' ? addNote(dir, body) : { note: updateNote(dir, body) });
+          } catch (e) {
+            throw bad((e as Error).message);
+          }
         }
         if (url === '/imports/inspect') {
           const body = await readBody(req);

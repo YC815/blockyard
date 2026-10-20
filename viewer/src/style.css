@@ -121,3 +121,108 @@ body.crosshair.locked::after {
   border-top: 1px solid rgba(255, 255, 255, 0.15);
   white-space: pre-wrap;
 }
+/* 回報清單（在遊戲版面板裡，N 收合） */
+.game-panel details.notes {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+}
+.game-panel .note {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.15);
+}
+.game-panel .note .head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.game-panel .note .dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.game-panel .note .status {
+  margin-left: auto;
+  flex: none;
+  color: #a1a1aa;
+  font-size: 12px;
+}
+.game-panel .note .msg {
+  margin: 4px 0 0 16px;
+  white-space: pre-wrap;
+}
+.game-panel .note .msg.agent {
+  color: #fcd34d;
+}
+.game-panel .note a {
+  color: #93c5fd;
+}
+.game-panel .row,
+.note-dialog .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.game-panel .row button,
+.note-dialog .row button {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: #3f3f46;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.game-panel .row button.primary,
+.note-dialog .row button.primary {
+  background: #2563eb;
+}
+/* 插旗時的輸入框：畫面中間，截圖＋一行說明＋文字框 */
+.note-dialog {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 10;
+}
+.note-dialog .card {
+  width: min(560px, calc(100vw - 32px));
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: #18181b;
+  font-size: 14px;
+}
+.note-dialog h3 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+.note-dialog img {
+  display: block;
+  width: 100%;
+  border-radius: 6px;
+}
+.note-dialog .muted {
+  margin: 6px 0;
+  color: #a1a1aa;
+  white-space: pre-wrap;
+}
+.note-dialog textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid #3f3f46;
+  border-radius: 6px;
+  background: #27272a;
+  color: #fff;
+  font: inherit;
+  resize: vertical;
+}
+.note-dialog .row {
+  justify-content: flex-end;
+}

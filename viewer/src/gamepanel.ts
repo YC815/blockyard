@@ -3,7 +3,7 @@ import { type FitItem, type GameFit, itemLabel, itemText, summarizeFit } from '.
 // 網頁漫遊右上角的遊戲版面板：切換遊戲版／掃描版的按鈕，和可收合的家具清單摘要（各類型件數、推測的、被拿掉的、點到的那件）。
 // 滑鼠鎖定時點不到面板，所以都有按鍵：G 切換、I 收合；點家具是鎖定時對準準星點一下。
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] {
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = ''): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text) e.textContent = text;
@@ -25,7 +25,7 @@ export interface GamePanelOptions {
 }
 
 export class GamePanel {
-  private readonly root = el('div', 'game-panel');
+  readonly root = el('div', 'game-panel');
   private readonly button = el('button', 'switch');
   private readonly details = el('details');
   private readonly picked = el('div', 'picked');

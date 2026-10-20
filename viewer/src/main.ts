@@ -16,11 +16,12 @@ import {
   WebGLRenderer,
 } from 'three';
 import { PointerLockControls } from 'three/examples/jsm/controls/PointerLockControls.js';
-import { type FitItem, footprint, type GameFit, gameOf, itemLabel, nearestItem, parseFit, scanSourceId, toRoom, toWorld } from './game';
+import { type FitItem, footprint, type GameFit, gameOf, itemLabel, nearbyItems, nearestItem, parseFit, scanSourceId, toRoom, toWorld } from './game';
 import { GamePanel } from './gamepanel';
 import { Hud } from './hud';
 import { Keys, readMove } from './input';
 import { type LoadedScene, loadScene } from './loader';
+import { addNote, ask, disposePin, fetchNotes, type Note, NotesPanel, pin, pinFor, STATUS_COLOR, snapshot, updateNote } from './notes';
 import { floorBelow, IDLE, Player } from './player';
 import { Avatar, followCamera } from './view';
 
@@ -166,10 +167,62 @@ async function main(): Promise<void> {
     hud.flash(showingScan ? '掃描版' : '遊戲版');
   };
 
+  // 回報（插旗）：旗子掛在 scene 底下（不跟著 world 換），遊戲版、掃描版都看得到
+  const gameBase = game ? `/scenes/${sceneBase(`${game.project}/遊戲版/${game.name}`)}` : '';
+  const pins = new Group();
+  scene.add(pins);
+  let notes: Note[] = [];
+  let notesPanel: NotesPanel | null = null;
+  const showNotes = (list: Note[]): void => {
+    notes = list;
+    for (const p of pins.children) disposePin(p);
+    pins.clear();
+    for (const n of notes) {
+      const p = pinFor(n);
+      if (p) pins.add(p);
+    }
+    notesPanel?.render(notes);
+  };
+  /** 跳到插旗時的視角：切成飛行（插旗時可能在半空、第三人稱），眼睛放在當時的相機位置 */
+  const goTo = (n: Note): void => {
+    const [x, y, z] = n.camera.position;
+    player.fly = true;
+    player.teleport(new Vector3(x, y - player.eyeHeight, z));
+    camera.quaternion.fromArray(n.camera.quaternion);
+    thirdPerson = false;
+    avatar.visible = false;
+    hud.flash(`#${n.id} 插旗時的視角${n.version === (showingScan ? '掃描版' : '遊戲版') ? '' : `（當時是${n.version}）`}；已切成飛行，F 切回走路`, 3000);
+  };
+  const act = async (n: Note, action: 'done' | 'reopen' | 'reply' | 'delete'): Promise<void> => {
+    let text: string | null = null;
+    if (action === 'reopen' || action === 'reply') {
+      text = await ask({
+        title: action === 'reopen' ? `#${n.id} 還沒好：哪裡還不對？` : `#${n.id} 補充說明`,
+        placeholder: action === 'reopen' ? '例如：桌子對了，但椅子還是少一張' : '',
+        submit: '送出',
+      });
+      if (text === null) return;
+    }
+    try {
+      await updateNote({ project: game!.project, game: game!.name, id: n.id, action, text });
+      showNotes(await fetchNotes(gameBase));
+      hud.flash({ done: `#${n.id} 確認修好`, reopen: `#${n.id} 改回待處理`, reply: `#${n.id} 已補充`, delete: `#${n.id} 已刪除` }[action]);
+    } catch (e) {
+      hud.flash(`沒存到：${(e as Error).message}`, 4000);
+    }
+  };
+
   if (game) {
     panel = new GamePanel(document.body, { name: game.name, fit, onSwitch: canSwitch ? () => void switchVersion() : undefined });
-    hud.addHelp(...[canSwitch ? 'G 切換遊戲版／掃描版（同位置、同視角）' : '', fit ? 'I 家具清單｜對準家具點一下看判斷依據' : ''].filter(Boolean));
-    if (typeof fit?.yawDeg === 'number') document.body.classList.add('crosshair');
+    notesPanel = new NotesPanel(panel.root, { base: gameBase, goTo, act });
+    hud.addHelp(
+      ...[canSwitch ? 'G 切換遊戲版／掃描版（同位置、同視角）' : '', fit ? 'I 家具清單｜對準家具點一下看判斷依據' : '', 'M 對準有問題的地方插旗回報｜N 回報清單'].filter(Boolean),
+    );
+    document.body.classList.add('crosshair');
+    showNotes(await fetchNotes(gameBase));
+    const want = Number(new URLSearchParams(location.search).get('note'));
+    const n = notes.find((x) => x.id === want);
+    if (n) goTo(n);
   }
 
   /** 準星對到的地方 → 最近的家具（只看平面，見 nearestItem），顯示依據並在地板畫出佔地框 */
@@ -190,6 +243,69 @@ async function main(): Promise<void> {
     marker = outline(it, fit.yawDeg, (fit.floorY ?? hit!.point.y) + 0.02);
     scene.add(marker);
     hud.flash(`${itemLabel(it)}${it.sure ? '' : '（推測）'}`);
+  };
+
+  /** 插旗：準星打到的點放一面暫時的旗、截圖，放開滑鼠讓使用者寫這裡怎麼了；送出才存（連同視角、打到的點、附近的家具） */
+  let marking = false;
+  const mark = async (): Promise<void> => {
+    if (!game || marking) return;
+    marking = true;
+    camera.getWorldPosition(ray.origin);
+    camera.getWorldDirection(ray.direction);
+    const raw = world.loaded.bvh.raycastFirst(ray, DoubleSide);
+    const hit = raw && raw.distance < 30 ? raw : null;
+    const normal = new Vector3(0, 1, 0);
+    if (hit?.face) {
+      normal.copy(hit.face.normal);
+      if (normal.dot(ray.direction) > 0) normal.negate(); // 朝向相機那一面
+    }
+    const room = hit && typeof fit?.yawDeg === 'number' ? toRoom(hit.point.x, hit.point.z, fit.yawDeg) : null;
+    const near = room && fit ? nearbyItems(fit.items, ...room) : [];
+    const height = hit && typeof fit?.floorY === 'number' ? hit.point.y - fit.floorY : null;
+    const temp = hit ? pin('?', STATUS_COLOR.open) : null;
+    if (temp && hit) {
+      temp.position.copy(hit.point).addScaledVector(normal, 0.08);
+      scene.add(temp);
+    }
+    renderer.render(scene, camera);
+    const image = snapshot(renderer.domElement);
+    controls.unlock();
+    const info = [
+      hit ? `準星打到 ${hit.distance.toFixed(1)} m 外${height !== null ? `、離地 ${height.toFixed(2)} m` : ''}` : '準星沒打到東西（只記下視角）',
+      near.length ? `附近：${near.map((x) => itemLabel(x.item)).join('、')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const text = await ask({
+      title: `回報第 ${Math.max(0, ...notes.map((n) => n.id)) + 1} 則：這裡怎麼了？`,
+      image,
+      info,
+      placeholder: '例如：這張桌子太長、應該到柱子就停；這面牆是玻璃不是白牆',
+      submit: '存',
+    });
+    if (temp) {
+      scene.remove(temp);
+      disposePin(temp);
+    }
+    if (text) {
+      try {
+        const n = await addNote({
+          project: game.project,
+          game: game.name,
+          text,
+          version: showingScan ? '掃描版' : '遊戲版',
+          camera: { position: camera.position.toArray(), quaternion: camera.quaternion.toArray(), fov: camera.fov, aspect: camera.aspect },
+          hit: hit && { point: hit.point.toArray(), normal: normal.toArray(), room, height },
+          items: near.map((x) => ({ id: x.item.id, label: itemLabel(x.item), dist: x.dist })),
+          image,
+        });
+        showNotes([...notes, n]);
+        hud.flash(`已存回報 #${n.id}，點畫面繼續`, 2500);
+      } catch (e) {
+        hud.flash(`沒存到：${(e as Error).message}`, 4000);
+      }
+    }
+    marking = false;
   };
 
   const controls = new PointerLockControls(camera, renderer.domElement);
@@ -213,6 +329,8 @@ async function main(): Promise<void> {
     if (e.code === 'KeyH') hud.toggleHelp();
     if (e.code === 'KeyG' && canSwitch) void switchVersion();
     if (e.code === 'KeyI') panel?.toggle();
+    if (e.code === 'KeyN') notesPanel?.toggle();
+    if (e.code === 'KeyM' && controls.isLocked) void mark();
     if (e.code === 'KeyV') {
       thirdPerson = !thirdPerson;
       avatar.visible = thirdPerson;
