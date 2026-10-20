@@ -133,7 +133,7 @@ def door_parts(L: Layout, spec: dict, top_y: float) -> list:
 def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
     """合併場景的清單＝各模組（每個空間在自己那段錄影的房間座標裡寫的清單）搬到場景的房間座標，再加上場景自己的項目。
     spec["modules"]：[{"name", "segment"（段資料夾名）, "spec"（清單路徑，相對於場景清單）}]。模組清單要有 frame（yaw_deg）與 region（房間座標多邊形：
-    這個空間的範圍）；模組的牆色（colors.wall）、地板取樣點（floor_patch）、分區只套在 region 裡。類型、id 前面加模組名，不會撞名。"""
+    這個空間的範圍）；模組的牆色（colors.wall）、地板色（colors.floor，沒有就用取樣點 floor_patch）、分區只套在 region 裡。類型、id 前面加模組名，不會撞名。"""
     from shapely.geometry import Polygon
 
     from scan.share import segment_to_scene
@@ -186,12 +186,14 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
         whole = {"poly": ms["region"]}
         wall_c = ms.get("colors", {}).get("wall")
         out["wall_zones"].append(zone(dict(whole, **({"srgb": wall_c["srgb"], "from": wall_c.get("from", "")} if wall_c else {})), f"{name}/wall"))
-        out["floor_zones"].append(zone(dict(whole, **({"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor"))
+        floor_c = ms.get("colors", {}).get("floor")  # 指定顏色優先：照片截的地板在合併場景裡常被別段的反光、偏色拉走
+        out["floor_zones"].append(zone(dict(whole, **({"srgb": floor_c["srgb"], "from": floor_c.get("from", "")} if floor_c else
+                                                         {"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor"))
         if "walls" in ms:
             out.setdefault("wall_outlines", []).append({"name": name, "region": [tf(c) for c in ms["region"]], "poly": [tf(c) for c in ms["walls"]],
                                                         "holes": [[tf(c) for c in h] for h in ms.get("wall_holes", [])]})
         for k, c in ms.get("colors", {}).items():
-            if k != "wall" and not k.startswith("ceiling"):  # 天花板是整個場景一起的，模組的不往上帶
+            if k not in ("wall", "floor") and not k.startswith("ceiling"):  # 天花板是整個場景一起的，模組的不往上帶
                 out["colors"].setdefault(k, c)
     return out
 

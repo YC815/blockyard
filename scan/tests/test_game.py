@@ -130,6 +130,11 @@ def test_merge_modules_moves_items_like_the_segment_transform(tmp_path, monkeypa
     assert [z["name"] for z in spec["wall_zones"]] == ["A/wall"] and spec["wall_zones"][0]["srgb"] == [0.5, 0.5, 0.5]
     assert spec["floor_zones"][0]["name"] == "A/floor" and len(spec["floor_zones"][0]["patch"]) == 2
 
+    mod["colors"]["floor"] = {"srgb": [0.7, 0.6, 0.5]}  # 指定地板色就不用照片取樣
+    (tmp_path / "m.json").write_text(json.dumps(mod))
+    spec = merge_modules(tmp_path, {"modules": [{"name": "A", "segment": "段A", "spec": "m.json"}]}, Ls, tmp_path)
+    assert spec["floor_zones"][0]["srgb"] == [0.7, 0.6, 0.5] and "patch" not in spec["floor_zones"][0] and "floor" not in spec["colors"]
+
 
 def test_tidy_squares_rotations_and_lines_up_rows():
     from scan.game.room import tidy
