@@ -1,0 +1,177 @@
+---
+name: game-rebuild
+description: 從掃描錄影重建「遊戲版」模型（方塊格局＋參數化家具＋照片貼圖，貼合現實）：單一空間或合併場景（好幾段接起來）。使用者說「做遊戲版」「重建成遊戲模型」「還原物件／家具」「遊戲版的牆不對」「把某空間加進遊戲版」時使用。
+---
+
+# 遊戲版重建
+
+掃描模型只當參考，遊戲版的東西全部重做：
+- 格局：牆線、門、天花板。
+- 家具：參數化類別。
+- 照片：從錄影截貼片。
+
+做法是**模組化＋合併**：
+1. 每個空間在自己那段錄影的房間座標寫一份清單（模組）。
+2. 合併場景的清單用 `modules` 把各模組搬進來。
+3. 格局在合併後的掃描上統一算。
+
+在 repo 根目錄執行；`$T` = `scan/tools/game`，Python 用 `scan/.venv/bin/python`；長的指令（build、compare）一律背景跑。
+
+## 資料位置
+
+```
+data/projects/<專案>/段/<段名>/            掃描（scripts/build-raw.sh 產生）
+data/projects/<專案>/場景/<場景名>/        合併掃描（scripts/merge-scenes.sh 產生）
+data/projects/<專案>/遊戲版/<空間>/        一個模組
+  instances.json      主清單（includes: ["parts/*.json"]）
+  parts/*.json        agent 各自寫的片段：一件物件一個檔、walls.json 是牆線
+  ref/                prep.py 產生：layout.pkl、plan.png、plan.json
+  instances.fit.json  build 的輸出（擬合後；合併場景引用模組時用它）
+  模型/               build 的輸出：scene.glb、collision.glb、scene.json、textures/
+data/projects/<專案>/遊戲版/<場景名>/       合併場景：instances.json 只寫 modules＋天花板顏色
+scan/src/scan/game/props/<空間代號>_<代號>.py   物件模型（dataclass 自動註冊）
+```
+
+`data/` 不進 git：清單、片段只存在那裡，做完提醒使用者備份。
+
+## 流程
+
+### 1. 開一個空間（模組）
+
+1. 段要先有正式掃描模型（`段/<段名>/模型/scene.glb`、`map.db`）。
+2. 跑 `$T/prep.py data/projects/<專案>/段/<段名> data/projects/<專案>/遊戲版/<空間>`。
+   - 會印出 `frame.yaw_deg`。
+3. 看 `ref/plan.png`，用 `look.py`、`frame.py` 看照片，寫 `instances.json` 初稿：
+
+```json
+{
+  "segment": "<段名>",
+  "frame": {"yaw_deg": <prep 印的>},
+  "region": [[u, v], …],
+  "includes": ["parts/*.json"],
+  "types": {"table": {"kind": "DiningTable", "width": 0.72, "depth": 0.86}},
+  "items": [{"type": "table", "id": "table_1", "u": 0, "v": 0, "rot": 0, "from": "照片 #120"}],
+  "colors": {"wall": {"srgb": [0.85, 0.84, 0.8], "from": "照片 #60"}, "floor": {"srgb": [0.68, 0.64, 0.58]}},
+  "floor_patch": [u, v],
+  "doors": [{"u": 2.47, "v": 0.2, "rot": -90, "width": 0.84, "hinge": "right"}]
+}
+```
+
+- `region`：這個空間在房間座標的範圍。合併時，牆色、地板、分區只套在 region 裡。
+- 初稿家具不用準，之後由 agent 精修。現成類別見 `scan/src/scan/game/furniture.py` 和 `props/`。
+- 地板：
+  - 先用 `$T/floorpatch.py <段> <ref/layout.pkl> out.jpg u,v u,v …` 試幾個取樣點，挑紋理清楚、顏色對的寫進 `floor_patch`。
+  - 都偏色（反光、偏藍）就改用 `colors.floor` 指定顏色。
+- 門一律開著（使用者要的）：
+  - 門的中心要在牆線上。
+  - `rot` 決定門板倒向哪邊；倒向房間內會擋視線時，改成倒向門外。
+
+### 2. 派 agent 還原物件與牆線
+
+一個 agent 負責一組物件（例如一台機器、一面牆的東西）；每個空間另派一個牆線 agent。全部背景平行跑。
+
+brief 的開頭寫「先讀 `.claude/skills/game-rebuild/agents/props.md`（或 `walls.md`），照它做」，再給這幾項：
+- `$SEG`、`$SP` 的實際路徑，空間代號（檔名前綴，例如 `kua`、`zz`、`corr`），你的代號。
+- 負責哪些物件、大概位置（u、v）、主清單裡要被取代的佔位 id（`remove_ids`）。
+- 已知的問題、使用者說過的事實。brief 裡的位置是猜的，要寫清楚讓 agent 以照片為準。
+- 錄影幀號範圍（frames.csv 行數）。
+
+**每個 agent 交回：**
+1. 用 SendUserFile 把它最後的對照圖傳給使用者檢查。
+2. 讀它回報的「主清單的錯」，改 instances.json。
+3. 主清單和片段打架時，以逐件量過的為準；兩個 agent 說法矛盾就先不動，用 compare 的圖判斷。
+
+### 3. 建模組、對照
+
+```bash
+scan/.venv/bin/scan game build <段資料夾> --instances <SP>/instances.json --out <SP>/模型
+scan/.venv/bin/python $T/compare.py <段資料夾> <SP>/模型 out.jpg [幀號,…]
+```
+
+- 建置依序做這些事：
+  1. 擬合：用掃描點微調家具；推測的（`sure: false`）掃描裡找不到就拿掉。
+  2. 補椅子。
+  3. 排整齊。
+  4. 截照片貼片。
+- 對照圖每列是：照片｜掃描｜遊戲版。看完傳給使用者。
+
+### 4. 合併場景
+
+合併掃描先要有：`scripts/merge-scenes.sh data/projects/<專案> <場景名> <段A> <段B> …`。
+
+場景清單 `遊戲版/<場景名>/instances.json`：
+
+```json
+{
+  "name": "<場景名>",
+  "modules": [{"name": "跨域", "segment": "<段名>", "spec": "../跨域/instances.json"}],
+  "types": {}, "items": [],
+  "colors": {"ceiling0": {"srgb": [0.9, 0.9, 0.88]}, "ceiling1": {"srgb": [0.9, 0.9, 0.88]}}
+}
+```
+
+- `spec` 的選法：模組單獨建過，就指向它的 `instances.fit.json`（已擬合）；沒建過，就指向 `instances.json`。
+- 模組的 type、id 會自動加上「模組名/」「模組名-」前綴。
+
+```bash
+scan/.venv/bin/scan game build data/projects/<專案>/場景/<場景名> --instances <場景清單> --out data/projects/<專案>/遊戲版/<場景名>/模型
+scan/.venv/bin/python $T/compare.py data/projects/<專案>/場景/<場景名> <遊戲版模型> out.jpg 幀號,… --seg <段名>
+scan/.venv/bin/python $T/fpview.py data/projects/<專案>/場景/<場景名> <場景清單> out.png [x0,z0,x1,z1]
+```
+
+`fpview` 畫的是合併後的牆（紅）和各模組的 walls（藍）、region（綠），用世界座標。
+
+### 5. 收尾
+
+- 一定要看對照圖：從錄影幀號挑門、牆角、重點物件，每個場景 6–8 張，傳給使用者。
+- `git add` 只加確認過的檔：`props/<檔>.py`、改過的 `room.py`、測試。不要 `git add scan/src/scan/game` 整個目錄，會把 agent 寫到一半的檔一起帶進去。commit 不 push。
+- 檢視器：
+  - 管理頁的遊戲版清單點開即可。
+  - G 切換遊戲版和掃描版。
+  - I 開家具面板，點家具顯示中文名和依據。
+
+## 清單欄位速查
+
+| 欄位 | 用途 |
+| --- | --- |
+| `types.<名>.kind` | 家具類別（`furniture.py` 或 `props/`）；其他鍵是類別參數 |
+| item `u, v, rot` | 房間座標（公尺）。rot：0＝正面朝 +v，90＝朝 −u，−90＝朝 +u，180＝朝 −v |
+| item `fixed` | 量準的：不擬合、不排整齊 |
+| item `sure: false` | 推測的：擬合找不到就拿掉 |
+| item `wall` / 類別 `on_wall` | 貼到最近的牆 |
+| item `free_rot` | 不拉成直角（斜放的椅子） |
+| 類別屬性 `no_fit = True` | 吊在天花板上的：不擬合、不刪 |
+| `walls` / `wall_holes`（多半寫在 `parts/walls.json`） | 手寫牆線（牆內側多邊形）、房間裡的實心柱。蓋過自動格局；合併時只換掉該模組 region 裡的 |
+| `doors` | 開著的門：地板接通、門楣、90° 門板。`width`、`height`、`hinge` |
+| `colors.<材質>` | `srgb`（0–1，照片在正常光線下的顏色）、`alpha`；`wall`、`floor` 是整個模組的牆色、地板色 |
+| `wall_zones` / `floor_zones` | 分區：`poly` 或 `u_min…`，加 `srgb` 或 `patch`（從照片截） |
+| `ceiling_zones` | 指定區域的天花板高 `h`（自動量把挑高量成降板時用） |
+| `remove_ids` / `override_types` | 片段拿掉主清單的佔位、整個換掉某類型的造型 |
+| PhotoBox item | `width`、`height`、`depth`、`y0`：從錄影挑最正對的照片貼正面 |
+
+## 常見問題
+
+| 看到 | 原因 | 處理 |
+| --- | --- | --- |
+| 房間中間有白色長條、柱子 | 高櫃、機台被自動格局刻成假牆 | 派牆線 agent 寫 `walls` |
+| 牆鋸齒、斜角、家具半截在牆外 | 自動格局量歪 | 同上 |
+| 吊燈、線捲消失 | 被擬合當成掃描裡沒有而刪掉 | 類別加 `no_fit = True`，或 item 加 `fixed` |
+| 合併後家具變兩份 | 模組的 instances.fit.json 還帶著 includes（2026-10-20 以前建的），片段被合了兩次 | 重建那個模組，新的 fit.json 不帶 includes |
+| 地板偏藍、斑駁 | 取樣點有反光，或合併時拿到別段的照片 | `floorpatch.py` 換點，或改用 `colors.floor` |
+| 門在牆前面浮著、或埋進牆 | 門的 u、v 不在牆線上 | 牆線 agent 回報的實測位置 |
+| 吊著的東西被天花板藏起來 | 挑高被量成降板 | `ceiling_zones` |
+| 單段跟另一段漂移（牆差 10–20 cm） | 錄影追蹤漂移 | 照掃描畫牆，家具才對得上；回報使用者 |
+
+## 工具一覽（`$T` = `scan/tools/game`）
+
+| 工具 | 用法 |
+| --- | --- |
+| `prep.py <段> <SP>` | 開空間：ref/layout.pkl、plan.png、plan.json |
+| `look.py <段> <layout.pkl> out.jpg 名:u,v,h …` | 每個點挑 2 張看得清楚的照片 |
+| `frame.py <段> out.jpg 幀號 …` | 原始幀（去畸變） |
+| `scanbox.py <段> <layout.pkl> 前綴 u0 u1 v0 v1 [h0 h1]` | 掃描點量尺寸＋三視圖（快取在 ~/.cache/scan-game） |
+| `propview.py <段> <layout.pkl> 片段.json out.jpg 幀,…` | 只建一個片段，跟照片、掃描並排 |
+| `walltool.py <SP> out.png [u0,v0,u1,v1] [px/m]` | 牆線、門、region 畫在規劃圖上 |
+| `floorpatch.py <段> <layout.pkl> out.jpg u,v …` | 試地板照片取樣點 |
+| `compare.py <段或場景> <遊戲版模型> out.jpg [幀,…] [--seg 段名]` | 照片｜掃描｜遊戲版 |
+| `fpview.py <場景> <清單> out.png [x0,z0,x1,z1]` | 合併場景的格局與各模組牆線（世界座標） |
