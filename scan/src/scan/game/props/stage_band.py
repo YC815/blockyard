@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import trimesh
@@ -605,3 +605,45 @@ class StageBandAwardBoard:
         T = trimesh.transformations.rotation_matrix(-self.tilt, [1, 0, 0])
         T[:3, 3] = [0, self.y0, 0]
         return [(m, g.apply_transform(T)) for m, g in out]
+
+
+# ---------------------------------------------------------------- 收納櫃牆
+
+
+@dataclass
+class StageBandCabinetWall:
+    """木紋收納櫃牆（照片 #2832、#2916、#2280、#1644、#12028、#360）：舞台左右兩面牆是整排嵌牆的淺木紋櫃門，
+    門寬約 0.34 m（直縫），離地約 1.07 m 一條橫向的鋁色拉手條把上下門分開，每兩扇門中間的縫旁邊上下各一顆銀色鎖頭。
+    牆面本身用純色（wall_zones 的 srgb），這裡只做凸出牆面幾公釐的縫、拉手條、鎖頭和左牆的壁掛螢幕。
+    原點在牆面中點、正面朝 +z（清單 wall: true 貼牆）；位置都從本地 −x 端量起（公尺）。
+    seams：全高直縫；low_seams：只在拉手條下面的直縫；knobs：鎖頭所在的縫；hseams：[x0, x1, 高] 另外的橫縫；
+    monitor：[x 中心, 高中心, 寬, 高] 壁掛螢幕（沒有就空）。"""
+
+    length: float = 4.87
+    height: float = 2.33
+    seam_h: float = 1.07
+    seams: list = field(default_factory=list)
+    low_seams: list = field(default_factory=list)
+    knobs: list = field(default_factory=list)
+    hseams: list = field(default_factory=list)
+    monitor: list = field(default_factory=list)
+
+    def parts(self) -> list[Part]:
+        L, H, sh = self.length, self.height, self.seam_h
+        x = lambda s: s - L / 2
+        out: list[Part] = []
+        for s in self.seams:  # 門縫：5 mm 寬的深色細條，凸出牆面 4 mm
+            out.append(("sband_doorSeam", box([x(s), H / 2, 0.002], [0.005, H, 0.004])))
+        for s in self.low_seams:
+            out.append(("sband_doorSeam", box([x(s), (sh - 0.01) / 2, 0.002], [0.005, sh - 0.01, 0.004])))
+        out.append(("sband_pullBar", box([0, sh, 0.003], [L, 0.016, 0.006])))  # 上下門之間的鋁色拉手條
+        for x0, x1, h in self.hseams:
+            out.append(("sband_doorSeam", box([x((x0 + x1) / 2), h, 0.002], [x1 - x0, 0.005, 0.004])))
+        for s in self.knobs:  # 鎖頭：縫旁 2.5 cm，上門在拉手條上面、下門在下面
+            for dy in (0.05, -0.06):
+                out.append(("sband_chrome", cylinder([x(s) + 0.025, sh + dy, 0.0], [x(s) + 0.025, sh + dy, 0.014], 0.011, 16)))
+        if self.monitor:  # 壁掛螢幕：銀框、黑色螢幕、下緣一條較寬的銀色底框
+            c, hc, w, h = self.monitor
+            out.append(("sband_chrome", box([x(c), hc, 0.018], [w, h, 0.036])))
+            out.append(("sband_tvScreen", box([x(c), hc + 0.02, 0.037], [w - 0.03, h - 0.07, 0.003])))
+        return out

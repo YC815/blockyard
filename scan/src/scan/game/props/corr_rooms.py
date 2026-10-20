@@ -405,7 +405,9 @@ class CorrMeetFront:
     win_y: tuple = (0.06, 2.22)
     win_r: float = 0.75  # 大窗圓角
     mullions: tuple = (-0.8, 0.22)  # 窗裡的黑色直框
-    rail_y: float = 1.01  # 窗裡的黑色橫框
+    rail_y: float = 1.01  # 窗裡的橫帶高度（中心）
+    rail_h: float = 0.05  # 橫帶高
+    rail_mat: str = "croom_frame"  # 橫帶材質（會議室 2 是霧面貼膜帶，照片 #30924、#24120）
     doors: tuple = (-2.3, 1.66)  # 門中心
     door_w: float = 0.8
     door_h: float = 2.1
@@ -441,7 +443,7 @@ class CorrMeetFront:
         out.append(("croom_frame", m))
         for x in self.mullions:
             out.append(("croom_frame", bx(x - 0.03, x + 0.03, y0, y1, gz - 0.035, gz + 0.035)))
-        out.append(("croom_frame", bx(x0, x1, self.rail_y - 0.025, self.rail_y + 0.025, gz - 0.035, gz + 0.035)))
+        out.append((self.rail_mat, bx(x0, x1, self.rail_y - self.rail_h / 2, self.rail_y + self.rail_h / 2, gz - 0.012, gz + 0.012)))
         # 兩端的門（關著）、門框
         for d, hd in zip(self.doors, self.handles):
             door = CorrRoomDoor(width=self.door_w, height=self.door_h, window_d=self.window_d, window_aspect=self.window_aspect,
@@ -491,6 +493,38 @@ class CorrMeetWindow:
             out.append(("croom_frame", bx(a, b, c, d, 0.0, 0.04)))
         out.append(("croom_meet_blind", bx(-w / 2, w / 2, y0 + h * (1 - self.blind), y0 + h, 0.04, 0.05)))
         out.append(("croom_meet_blind", cylinder([-w / 2 - 0.02, y0 + h + 0.06, 0.06], [w / 2 + 0.02, y0 + h + 0.06, 0.06], 0.04, 12)))
+        return out
+
+
+@dataclass
+class CorrMeetCabinet:
+    """會議室後牆的展示櫃（照片 #23196、#24504、#30924 隔著玻璃看）：下半白色矮櫃、檯面下緣一條藍色燈帶，上半玻璃門展示櫃（白框、層板亮著）。
+    貼牆，原點在背面中間、地面上，正面朝 +z。"""
+
+    width: float = 2.0
+    depth: float = 0.45
+    height: float = 2.2
+    low_h: float = 0.95
+    shelves: tuple = (1.45, 1.85)
+
+    def parts(self) -> list[Part]:
+        w, d, H, lh = self.width, self.depth, self.height, self.low_h
+        out: list[Part] = [
+            ("croom_meet_cab", bx(-w / 2, w / 2, 0.0, lh - 0.03, 0.0, d)),
+            ("croom_tabletop", bx(-w / 2, w / 2, lh - 0.03, lh, 0.0, d + 0.02)),
+            ("croom_led_blue", bx(-w / 2, w / 2, lh - 0.05, lh - 0.03, d - 0.01, d + 0.015)),
+            ("croom_meet_cab", bx(-w / 2, w / 2, H - 0.05, H, 0.0, d * 0.7)),
+            ("croom_meet_cab", bx(-w / 2, -w / 2 + 0.04, lh, H, 0.0, d * 0.7)),
+            ("croom_meet_cab", bx(w / 2 - 0.04, w / 2, lh, H, 0.0, d * 0.7)),
+            ("croom_meet_back", bx(-w / 2, w / 2, lh, H, 0.0, 0.02)),
+            ("glass", bx(-w / 2 + 0.04, w / 2 - 0.04, lh + 0.02, H - 0.05, d * 0.7 - 0.01, d * 0.7)),
+        ]
+        n = max(1, int(round(w / 0.9)))
+        for k in range(1, n):
+            x = -w / 2 + w * k / n
+            out.append(("croom_meet_cab", bx(x - 0.015, x + 0.015, lh, H, 0.0, d * 0.7)))
+        for y in self.shelves:
+            out.append(("lamp_glow", bx(-w / 2 + 0.04, w / 2 - 0.04, y - 0.012, y, 0.02, d * 0.7 - 0.02)))
         return out
 
 
