@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -151,6 +152,19 @@ def clean(mesh, faces: int):
     return mesh
 
 
+class LazySeq(Sequence):
+    """photos／views 用：取第 i 個時才讀（合併三段有上萬張候選照片，全解析度全部讀進來要 27 GB）。"""
+
+    def __init__(self, items, load):
+        self.items, self.load = items, load
+
+    def __len__(self):
+        return len(self.items)
+
+    def __getitem__(self, i):
+        return self.load(self.items[i])
+
+
 def choose_views(centers, normals, views, max_range: float = 4.0) -> np.ndarray:
     """每個三角形挑分數最高的照片：正對（法向量・視線）÷ 距離，而且要通過深度遮擋檢查（量到的深度和三角形距離吻合）。
     views：[(內參 3×3, 深度 公尺 H×W, 相機→地圖 4×4)]。回傳每個三角形的照片索引，沒有照片的是 −1。"""
@@ -231,10 +245,10 @@ def bake(V, F, vertex_colors, best, photos, cell: int = CELL, tex: int = TEX):
     none = np.flatnonzero(best < 0)
     if len(none) and len(vertex_colors):
         put(none, (vertex_colors[F[none]].mean(1) * 255).astype(np.uint8)[:, None, ::-1])
-    for ci, (K, photo, T_wc) in enumerate(photos):
-        sel = np.flatnonzero(best == ci)
-        if not len(sel):
-            continue
+    has = np.flatnonzero(best >= 0)
+    groups = np.split(has[np.argsort(best[has], kind="stable")], np.flatnonzero(np.diff(np.sort(best[has]))) + 1) if len(has) else []
+    for sel in groups:  # 只讀這張貼圖用得到的照片（photos 可以是 LazySeq：一次只在記憶體放一張）
+        K, photo, T_wc = photos[int(best[sel[0]])]
         T_cw = np.linalg.inv(T_wc)
         P = np.einsum("pk,tkd->tpd", bary, tri[sel]) @ T_cw[:3, :3].T + T_cw[:3, 3]
         u = (K[0, 0] * P[..., 0] / P[..., 2] + K[0, 2]).ravel()
@@ -317,10 +331,10 @@ def fuse(frames, out: Path, name: str, preset: Preset, photo_window: int = 3, pr
     for i in range(0, len(frames), photo_window):
         picks.append(max(frames[i : i + photo_window], key=lambda f: _sharpness(f[0].reader.color(f[1].idx))))
     progress(f"候選照片 {len(picks)} 張，替每個三角形挑照片")
-    views = [(s.small.matrix(), s.aligner(s.reader.depth(row.idx)) / 1000.0, T) for s, row, T in picks]
+    views = LazySeq(picks, lambda p: (p[0].small.matrix(), p[0].aligner(p[0].reader.depth(p[1].idx)).astype(np.float32) / 1000.0, p[2]))
     best = choose_views(centers, normals, views)
     progress(f"有照片的三角形 {np.mean(best >= 0) * 100:.0f}%（沒照片的用頂點色）")
-    photos = [(s.color.matrix(), undistort(s.reader.color(row.idx), s.maps), T) for s, row, T in picks]
+    photos = LazySeq(picks, lambda p: (p[0].color.matrix(), undistort(p[0].reader.color(p[1].idx), p[0].maps), p[2]))
     cap = atlas_capacity()
     imgs, uvs = [], []
     for k in range(0, len(F), cap):  # 一張貼圖放不下就分好幾張（每張 8192²）

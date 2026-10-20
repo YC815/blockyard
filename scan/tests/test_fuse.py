@@ -153,3 +153,15 @@ def test_spatial_order_groups_blocks():
 
     c = np.array([[25.0, 1, 0], [1.0, 1, 0], [15.0, 1, 0], [2.0, 1, 0]])
     assert spatial_order(c).tolist() == [1, 3, 2, 0]
+
+
+def test_bake_reads_only_photos_it_uses():
+    from scan.fuse import LazySeq
+
+    V, F, _ = _tri()
+    photo = np.zeros((240, 320, 3), np.uint8)
+    photo[:] = (10, 200, 30)
+    loaded = []
+    photos = LazySeq(list(range(5)), lambda i: (loaded.append(i), (K, photo, np.eye(4)))[1])
+    img, _ = bake(V, F, np.zeros((3, 3)), np.array([3]), photos, cell=12, tex=48)
+    assert loaded == [3] and tuple(img[5, 3]) == (10, 200, 30)
