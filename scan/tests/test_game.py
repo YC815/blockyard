@@ -189,3 +189,47 @@ def test_ceiling_zones_override_measured_heights():
     names = {n: (g.area, h) for n, g, h in out}
     assert names["high"] == (pytest.approx(8.0), 3.03)
     assert names["ceiling0"] == (pytest.approx(24.0 - 8.0), 2.36)  # 降板只剩外圈
+
+
+def test_class_can_opt_out_of_fitting():
+    from scan.game.room import KINDS, not_fitted
+
+    class Hanging:
+        no_fit = True
+
+        def parts(self):
+            return []
+
+    KINDS["_TestHanging"] = Hanging
+    try:
+        spec = {"types": {"lamp": {"kind": "_TestHanging"}, "chair": {"kind": "ShellChair"}, "p": {"kind": "Pendant"}}}
+        assert not_fitted(spec, {"type": "lamp"})
+        assert not_fitted(spec, {"type": "p"})
+        assert not not_fitted(spec, {"type": "chair"})
+    finally:
+        del KINDS["_TestHanging"]
+
+
+def test_walls_override_layout_inside_module_region():
+    from shapely.geometry import Polygon
+
+    from scan.game.layout import Layout
+    from scan.game.room import apply_walls
+
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [10, 0], [10, 4], [0, 4]], float), ceilings=[])
+    L.footprint = Polygon(L.outline).difference(Polygon([(2, 1), (3, 1), (3, 2), (2, 2)]))  # 量出來的假牆（區域裡的洞）
+    spec = {"wall_outlines": [{"region": [[0, 0], [5, 0], [5, 4], [0, 4]], "poly": [[0, 0], [5, 0], [5, 3.5], [0, 3.5]]}]}
+    apply_walls(L, spec)
+    assert L.footprint.is_valid and len(L.footprint.interiors) == 0
+    assert L.footprint.area == pytest.approx(5 * 3.5 + 5 * 4)
+
+    L2 = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [10, 0], [10, 4], [0, 4]], float), ceilings=[])
+    apply_walls(L2, {"walls": [[0, 0], [2, 0], [2, 2], [0, 2]]})
+    assert L2.footprint.area == pytest.approx(4)
+
+
+def test_kind_label_is_first_phrase_of_docstring():
+    from scan.game.room import kind_label
+
+    assert kind_label("DiningTable") and "：" not in kind_label("DiningTable")
+    assert kind_label("NoSuchKind") == ""

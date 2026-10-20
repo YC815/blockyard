@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 import cv2
@@ -23,6 +24,21 @@ KINDS = {"DiningTable": F.DiningTable, "ShellChair": F.ShellChair, "BarTable": F
          "MetalStool": F.MetalStool, "Counter": F.Counter, "GlassWall": F.GlassWall, "Block": F.Block, "RoundTable": F.RoundTable}
 KINDS.update(__import__("scan.game.props", fromlist=["discover"]).discover())
 NOT_FITTED = {"Pendant", "WallBoard", "GlassWall"}  # 不用掃描點擬合：吊燈掃描量不到，白板直接貼牆
+
+
+def kind_label(kind: str) -> str:
+    """類別說明的第一句（「大型雷射切割機：……」→「大型雷射切割機」），給檢視器顯示；沒寫說明是 ''。"""
+    cls = KINDS.get(kind)
+    doc = (getattr(cls, "__doc__", None) or "").strip()
+    if not cls or doc.startswith(cls.__name__ + "("):  # dataclass 自動產生的說明
+        return ""
+    return re.split(r"[：:。（(\n，,]", doc)[0].strip()
+
+
+def not_fitted(spec: dict, it: dict) -> bool:
+    """不擬合的類別：NOT_FITTED，或類別自己宣告 no_fit = True（props 裡的吊燈、吊頂物件）。"""
+    kind = spec["types"][it["type"]]["kind"]
+    return kind in NOT_FITTED or getattr(KINDS.get(kind), "no_fit", False)
 FURNITURE_ARGS = {"length", "width", "depth", "height", "y0", "seats", "mat", "top", "body"}  # 個別項目可以覆蓋的尺寸、材質
 ABSENT_CM = 10.0  # 推測的家具擬合後，表面離掃描點的中位距離（單向）還超過這麼多，判定那裡沒有東西
 
@@ -163,10 +179,29 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
         wall_c = ms.get("colors", {}).get("wall")
         out["wall_zones"].append(zone(dict(whole, **({"srgb": wall_c["srgb"], "from": wall_c.get("from", "")} if wall_c else {})), f"{name}/wall"))
         out["floor_zones"].append(zone(dict(whole, **({"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor"))
+        if "walls" in ms:
+            out.setdefault("wall_outlines", []).append({"name": name, "region": [tf(c) for c in ms["region"]], "poly": [tf(c) for c in ms["walls"]]})
         for k, c in ms.get("colors", {}).items():
             if k != "wall" and not k.startswith("ceiling"):  # 天花板是整個場景一起的，模組的不往上帶
                 out["colors"].setdefault(k, c)
     return out
+
+
+def apply_walls(L: Layout, spec: dict) -> None:
+    """清單手寫的牆線（房間座標多邊形，牆的內側）蓋過自動量的格局。單段的 walls 換掉整個格局；合併場景裡模組的 walls 換掉它 region 裡的格局
+    （高櫃、機台在掃描裡跟牆分不開，自動量會刻出假牆、量歪牆線）。"""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    outs = spec.get("wall_outlines", []) + ([{"poly": spec["walls"]}] if "walls" in spec else [])
+    if not outs:
+        return
+    world = lambda pts: Polygon(to_world(np.asarray(pts, float), L.yaw_deg)).buffer(0)
+    rest = L.footprint if L.footprint is not None else Polygon(L.outline)
+    for o in outs:
+        rest = rest.difference(world(o["region"])) if "region" in o else Polygon()
+    rest = rest.buffer(-0.15, join_style="mitre").buffer(0.15, join_style="mitre")  # 切剩的細條不要（直角保持直角）
+    L.footprint = unary_union([rest, *[world(o["poly"]) for o in outs]]).buffer(0)
 
 
 def item_world(L: Layout, it: dict):
@@ -218,7 +253,7 @@ def fit_items(L: Layout, spec: dict, scan_pts, progress=print) -> dict:
     spec = json.loads(json.dumps(spec))
     errs = []
     for it, parts in build_furniture(L, spec):
-        if spec["types"][it["type"]]["kind"] in NOT_FITTED or it.get("wall") or it.get("fixed"):
+        if not_fitted(spec, it) or it.get("wall") or it.get("fixed"):
             continue
         mesh = trimesh.util.concatenate([m for _, m in parts])
         c = trimesh.sample.sample_surface_even(mesh, 3000, seed=0)[0][:, [0, 2]].mean(0)
@@ -275,7 +310,7 @@ def tidy(spec: dict) -> dict:
     """擬合後排整齊：轉角拉回房間方向的直角，同類同方向的家具座標相近的對成一排（擬合一件件微調，會差幾度、幾公分）。
     合併場景裡每件的 axis 是它所屬模組的房間方向（在場景座標裡）；吊燈、貼牆的、標 free_rot 或 fixed（量準的）的不動。"""
     spec = json.loads(json.dumps(spec))
-    movable = [it for it in spec["items"] if spec["types"][it["type"]]["kind"] not in NOT_FITTED and not it.get("wall") and not it.get("free_rot") and not it.get("fixed")]
+    movable = [it for it in spec["items"] if not not_fitted(spec, it) and not it.get("wall") and not it.get("free_rot") and not it.get("fixed")]
     for it in movable:
         a = it.get("axis", 0.0)
         r = it["rot"] - a
@@ -312,7 +347,7 @@ def add_seats(L: Layout, spec: dict, scan_pts, scan_nrm, progress=print) -> dict
 
     spec = json.loads(json.dumps(spec))
     hulls = {id(it): MultiPoint(np.vstack([m.vertices[:, [0, 2]] for _, m in parts])).convex_hull.buffer(0.05)
-             for it, parts in build_furniture(L, spec) if spec["types"][it["type"]]["kind"] not in NOT_FITTED}
+             for it, parts in build_furniture(L, spec) if not not_fitted(spec, it)}
     desks = [it for it in spec["items"] if it["type"] in DESKS]
     added = 0
     # 只排除同高度會撞到的：高腳椅塞在自習桌下面（座面在桌子範圍裡），所以找高腳椅時不排除自習桌
@@ -599,10 +634,13 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     if "modules" in spec:
         spec = merge_modules(seg_dir, spec, L, instances.parent)
         progress(f"模組：{', '.join(m['name'] for m in json.loads(instances.read_text())['modules'])} → {len(spec['items'])} 件")
+    apply_walls(L, spec)
 
     spec = fit_items(L, spec, spts, progress)
     spec = tidy(fit_items(L, add_seats(L, spec, spts, snrm, progress), spts, progress))
     spec["frame"] = {"yaw_deg": L.yaw_deg, "floor_y": L.floor_y}  # 房間座標的定義：合併場景把這份當模組時用
+    for t in spec["types"].values():
+        t.setdefault("label", kind_label(t["kind"]))  # 檢視器顯示的中文名
     (out.parent / "instances.fit.json").write_text(json.dumps(spec, ensure_ascii=False, indent=1))
 
     P = Parts()

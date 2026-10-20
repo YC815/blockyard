@@ -13,6 +13,6 @@ def discover() -> dict:
     for m in pkgutil.iter_modules(__path__):
         mod = importlib.import_module(f"{__name__}.{m.name}")
         for name, obj in vars(mod).items():
-            if dataclasses.is_dataclass(obj) and isinstance(obj, type) and callable(getattr(obj, "parts", None)) and obj.__module__ == mod.__name__:
+            if dataclasses.is_dataclass(obj) and isinstance(obj, type) and callable(getattr(obj, "parts", None)) and obj.__module__ == mod.__name__ and obj.__name__ == name:
                 kinds[name] = obj
     return kinds

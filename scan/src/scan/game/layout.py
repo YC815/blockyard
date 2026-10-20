@@ -19,7 +19,7 @@ class Layout:
     yaw_deg: float  # 房間主方向：把 XZ 轉 −yaw 後牆跟軸對齊
     outline: np.ndarray  # 牆的內側輪廓（世界 XZ，逆時針，N×2）
     ceilings: list = field(default_factory=list)  # [(shapely 多邊形（世界 XZ）, 離地高度)]，低到高
-    footprint: object = None  # 多房間（合併場景）：整個地板範圍（shapely，世界 XZ，可有洞）；單間是 None，用 outline
+    footprint: object = None  # 多房間（合併場景）或清單手寫牆線：整個地板範圍（shapely，世界 XZ，可有洞）；None 就用 outline
 
 
 def sample(mesh: trimesh.Trimesh, n: int = 2_000_000, seed: int = 0):
