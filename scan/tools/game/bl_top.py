@@ -5,6 +5,7 @@ a = sys.argv[sys.argv.index("--") + 1:]
 glb, out = a[0], a[1]; cx, cz, ycam, yaw, W, H, ppm = map(float, a[2:9])
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=glb)
+for o in [o for o in bpy.data.objects if o.type == "LIGHT"]: bpy.data.objects.remove(o)  # scene.glb 自帶給遊戲引擎的燈，這裡不用（照 scene.json 自己打）
 sc = bpy.context.scene
 sc.render.engine = "BLENDER_WORKBENCH"; sc.display.shading.light = "FLAT"; sc.display.shading.color_type = "TEXTURE"
 sc.view_settings.view_transform = "Standard"

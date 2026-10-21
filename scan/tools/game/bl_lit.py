@@ -5,6 +5,7 @@ a = sys.argv[sys.argv.index("--") + 1:]
 glb, sj, cams_path, out = a
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=glb)
+for o in [o for o in bpy.data.objects if o.type == "LIGHT"]: bpy.data.objects.remove(o)  # scene.glb 自帶給遊戲引擎的燈，這裡不用（照 scene.json 自己打）
 info = json.load(open(sj)); cams = json.load(open(cams_path))
 sc = bpy.context.scene
 sc.render.engine = "BLENDER_EEVEE"; sc.view_settings.view_transform = "Standard"
