@@ -73,6 +73,18 @@ def horizontal_patch(frames, center_xz, y: float, size: float, yaw_deg: float, *
     return plane_patch(frames, [center_xz[0], y, center_xz[1]], [c, 0, s], [-s, 0, c], size, **kw)
 
 
+def shrinking_patch(frames, center_xz, y: float, size: float, yaw_deg: float, min_size: float = 0.4):
+    """horizontal_patch，找不到就縮小再找（size、×0.75、×0.5…到 min_size）：很少往下拍的錄影，一張照片裝不下大塊地板
+    （公民素養坊：相機平均俯 15°，0.8 m 見方整段找不到，0.6 m 找得到）。回傳 (影像, 分數, 用的邊長)；都找不到回 (None, 0, size)。"""
+    s = size
+    while s >= min_size - 1e-9:
+        img, score = horizontal_patch(frames, center_xz, y, s, yaw_deg)
+        if img is not None:
+            return img, score, s
+        s = round(s * 0.75, 2)
+    return None, 0.0, size
+
+
 def tileable(img: np.ndarray) -> np.ndarray:
     """錯開半張、用中間高四周低的權重跟原圖混合：結果左右、上下接得起來（接縫處完全是另一張的中間）。"""
     h, w = img.shape[:2]

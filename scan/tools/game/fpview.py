@@ -19,7 +19,8 @@ if spec.get("doors"): area = unary_union([area, *door_rects(L, spec)]).buffer(0)
 P = 40; v = scan.vertices
 y0 = L.floor_y
 keep = (v[:, 1] < y0 + 1.6)
-lo = v[keep][:, [0, 2]].min(0) - 1; hi = v[keep][:, [0, 2]].max(0) + 1
+b = area.bounds  # 範圍也包住牆線：手工合併的模組底下沒有掃描
+lo = np.minimum(v[keep][:, [0, 2]].min(0), b[:2]) - 1; hi = np.maximum(v[keep][:, [0, 2]].max(0), b[2:]) + 1
 W, H = (int((hi - lo)[0] * P), int((hi - lo)[1] * P))
 im = np.full((H, W, 3), 255, np.uint8)
 f = scan.faces; fv = v[f]; ok = fv[:, :, 1].max(1) < y0 + 1.6

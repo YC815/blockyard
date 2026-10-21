@@ -16,7 +16,7 @@ import trimesh
 
 from scan.game import furniture as F
 from scan.game.layout import Layout, measure, to_room, to_world
-from scan.game.materials import horizontal_patch, median_color, plane_patch, srgb_to_linear, tileable
+from scan.game.materials import median_color, plane_patch, shrinking_patch, srgb_to_linear, tileable
 from scan.game.mesh import Mat, Parts, box, finish_glb, slab_geom, wall, wall_segments
 
 KINDS = {"DiningTable": F.DiningTable, "ShellChair": F.ShellChair, "BarTable": F.BarTable, "Carrel": F.Carrel, "BarStool": F.BarStool,
@@ -136,9 +136,10 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
     """合併場景的清單＝各模組（每個空間在自己那段錄影的房間座標裡寫的清單）搬到場景的房間座標，再加上場景自己的項目。
     spec["modules"]：[{"name", "segment"（段資料夾名）, "spec"（清單路徑，相對於場景清單）}]。模組清單要有 frame（yaw_deg）與 region（房間座標多邊形：
     這個空間的範圍）；模組的牆色（colors.wall）、地板色（colors.floor，沒有就用取樣點 floor_patch）、分區只套在 region 裡。類型、id 前面加模組名，不會撞名。
-    模組可以帶 exclude（模組房間座標多邊形）：這塊交給別的模組（例如走廊順便掃到的一角，那間教室另外掃了），region、牆線挖掉，裡面的物件、門拿掉；
+    模組可以帶 exclude（模組房間座標多邊形，或多邊形的清單）：這塊交給別的模組（例如走廊順便掃到的一角，那間教室另外掃了），region、牆線挖掉，裡面的物件、門拿掉；
     remove_ids：再點名拿掉模組的物件（交接處兩邊都做了的門板）。"""
     from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
 
     from scan.share import segment_to_scene
 
@@ -159,7 +160,9 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
             return [round(float(c), 4) for c in to_room(np.array([q[0], q[2]]), L.yaw_deg)]
 
         ms["items"] = [it for it in ms["items"] if it.get("id") not in set(mod.get("remove_ids", []))]  # 交接處兩邊都做了的（門板）
-        cut = Polygon(mod.get("exclude", []))
+        ex = mod.get("exclude", [])
+        polys = ex if ex and isinstance(ex[0][0], list) else [ex]  # 一個多邊形，或好幾個（走廊兩頭各交給一個模組）
+        cut = unary_union([Polygon(p) for p in polys if p])
         if not cut.is_empty:
             ms["region"] = [list(c) for c in Polygon(ms["region"]).difference(cut).exterior.coords[:-1]]
             ms["items"] = [it for it in ms["items"] if not cut.contains(Point(it["u"], it["v"]))]
@@ -184,21 +187,26 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
             g = Polygon(z["poly"]) if "poly" in z else Polygon([(z.get("u_min", -1e3), z.get("v_min", -1e3)), (z.get("u_max", 1e3), z.get("v_min", -1e3)),
                                                                  (z.get("u_max", 1e3), z.get("v_max", 1e3)), (z.get("u_min", -1e3), z.get("v_max", 1e3))])
             g = g.intersection(region)
-            r = {k: v for k, v in z.items() if k not in ("poly", "u_min", "u_max", "v_min", "v_max", "patch")}
-            r.update(name=zone_name, poly=[tf(c) for c in np.array(g.exterior.coords)[:-1]])
-            if "patch" in z:
-                r["patch"] = tf(z["patch"][:2]) + list(z["patch"][2:])
-            return r
+            pieces = []
+            for part in getattr(g, "geoms", [g]):  # exclude 把 region 切開時，分區也跟著斷成好幾塊（同一個名字、同一個材質）
+                if part.geom_type != "Polygon" or part.is_empty:
+                    continue
+                r = {k: v for k, v in z.items() if k not in ("poly", "u_min", "u_max", "v_min", "v_max", "patch")}
+                r.update(name=zone_name, poly=[tf(c) for c in np.array(part.exterior.coords)[:-1]])
+                if "patch" in z:
+                    r["patch"] = tf(z["patch"][:2]) + list(z["patch"][2:])
+                pieces.append(r)
+            return pieces
 
-        out["wall_zones"] += [zone(z, f"{name}/{z['name']}") for z in ms.get("wall_zones", [])]
-        out["floor_zones"] += [zone(z, f"{name}/{z['name']}") for z in ms.get("floor_zones", [])]
-        out["ceiling_zones"] += [zone(z, f"{name}/{z['name']}") for z in ms.get("ceiling_zones", [])]
+        out["wall_zones"] += [r for z in ms.get("wall_zones", []) for r in zone(z, f"{name}/{z['name']}")]
+        out["floor_zones"] += [r for z in ms.get("floor_zones", []) for r in zone(z, f"{name}/{z['name']}")]
+        out["ceiling_zones"] += [r for z in ms.get("ceiling_zones", []) for r in zone(z, f"{name}/{z['name']}")]
         whole = {"poly": ms["region"]}
         wall_c = ms.get("colors", {}).get("wall")
-        out["wall_zones"].append(zone(dict(whole, **({"srgb": wall_c["srgb"], "from": wall_c.get("from", "")} if wall_c else {})), f"{name}/wall"))
+        out["wall_zones"] += zone(dict(whole, **({"srgb": wall_c["srgb"], "from": wall_c.get("from", "")} if wall_c else {})), f"{name}/wall")
         floor_c = ms.get("colors", {}).get("floor")  # 指定顏色優先：照片截的地板在合併場景裡常被別段的反光、偏色拉走；兩個都有就是照片紋理校成這個顏色
-        out["floor_zones"].append(zone(dict(whole, **({"srgb": floor_c["srgb"], "from": floor_c.get("from", "")} if floor_c else {}),
-                                            **({"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor"))
+        out["floor_zones"] += zone(dict(whole, **({"srgb": floor_c["srgb"], "from": floor_c.get("from", "")} if floor_c else {}),
+                                        **({"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor")
         if "walls" in ms:
             walls = Polygon(ms["walls"]).buffer(0).difference(cut)
             holes = [h for h in ms.get("wall_holes", []) if not cut.contains(Polygon(h))]
@@ -584,7 +592,8 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
             "lamp_glow": Mat((1.0, 1.0, 1.0), emissive=(1.0, 0.95, 0.85))}
 
     def patch(name, center_xz, y, size, tile, srgb=None):
-        img, score = horizontal_patch(frames, center_xz, y, size, L.yaw_deg)
+        img, score, used = shrinking_patch(frames, center_xz, y, size, L.yaw_deg)
+        size, tile = used, tile * used / size  # 縮小了，貼圖鋪的邊長跟著縮
         if img is None:
             progress(f"材質 {name}：找不到合適的照片，用顏色")
             return None
