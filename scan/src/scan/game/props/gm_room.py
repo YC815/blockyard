@@ -375,28 +375,159 @@ del _c
 
 @dataclass
 class GmRoomDoorFace:
-    """關著的門正面（不開洞，貼在牆線上）：深灰門框、木紋門板、圓窗（淺卡其霧面玻璃）、黑色水平把手（照片 #1500、#2400、#2180）。
-    原點在背面（貼牆）。width：門框外寬；height：門框外高。"""
+    """關著的門正面（不開洞，貼在牆線上）：深灰門框、木紋門板（橫向木紋線）、圓窗（淺卡其霧面玻璃）、銀色撥桿把手（照片 #1500、#2400、#2180）。
+    整片用建模畫，不貼照片（使用者回報：上半貼照片、下半是模型，看起來下半截不見了）。
+    原點在背面（貼牆）。width：門框外寬；height：門框外高。圓窗大小、高度照 #2400、#1500 以門框寬 1.08、把手 0.98 當尺量。"""
 
     width: float = 1.08
     height: float = 2.15
     depth: float = 0.02
     frame: float = 0.06
-    win_r: float = 0.16
-    win_h: float = 1.55  # 圓窗中心離地
+    win_r: float = 0.185
+    win_h: float = 1.50  # 圓窗中心離地
+    handle_h: float = 0.98
 
     def parts(self) -> list[Part]:
         w, h, d, f = self.width, self.height, self.depth, self.frame
+        lz = d - 0.006  # 門板正面
         out: list[Part] = [
             ("gmRoomDoor_frame", box([-(w - f) / 2, h / 2, d / 2], [f, h, d])),
             ("gmRoomDoor_frame", box([(w - f) / 2, h / 2, d / 2], [f, h, d])),
             ("gmRoomDoor_frame", box([0, h - f / 2, d / 2], [w, f, d])),
-            ("gmRoomDoor_leaf", box([0, (h - f) / 2, d / 2 - 0.003], [w - 2 * f, h - f, d - 0.006])),
-            ("gmRoomDoor_glass", cylinder([0, self.win_h, d - 0.006], [0, self.win_h, d - 0.004], self.win_r, 32)),
-            ("gmRoomDoor_handle", box([-(w / 2 - f - 0.12), 0.98, d + 0.03], [0.13, 0.02, 0.02])),
-            ("gmRoomDoor_handle", cylinder([-(w / 2 - f - 0.07), 0.98, d - 0.006], [-(w / 2 - f - 0.07), 0.98, d + 0.03], 0.025, 16)),
+            ("gmRoomDoor_leaf", box([0, (h - f) / 2, lz / 2], [w - 2 * f, h - f, lz])),
+        ]
+        # 橫向木紋：幾條深一點的細線（照片 #1500 門板是橫紋），避開圓窗
+        lw = w - 2 * f - 0.02
+        for k in range(23):
+            y = 0.06 + k * 0.088 + 0.025 * ((k * 7) % 3)
+            if y > h - f - 0.03:
+                break
+            seg_w = lw * (0.55 + 0.15 * ((k * 5) % 4))
+            x = (lw - seg_w) / 2 * (1 if k % 2 else -1) * 0.8
+            if abs(y - self.win_h) < self.win_r + 0.02 and abs(x) < seg_w / 2 + self.win_r:
+                continue
+            out.append(("gmRoomDoor_grain", box([x, y, lz + 0.0005], [seg_w, 0.004 + 0.002 * (k % 2), 0.001])))
+        # 圓窗：玻璃片＋一圈深色切口邊
+        out.append(("gmRoomDoor_glass", cylinder([0, self.win_h, lz], [0, self.win_h, lz + 0.002], self.win_r, 40)))
+        out.append(("gmRoomDoor_edge", _ring_z(self.win_r, self.win_r + 0.012, lz, 0.0015, self.win_h)))
+        # 銀色撥桿把手：圓座＋往門中間伸的撥桿，下面一個小鎖孔圓片（照片 #1500、#2400）
+        hx = -(w / 2 - f - 0.07)
+        hy = self.handle_h
+        out += [
+            ("gmRoomDoor_handle", cylinder([hx, hy, lz], [hx, hy, lz + 0.012], 0.028, 20)),
+            ("gmRoomDoor_handle", cylinder([hx, hy, lz + 0.012], [hx, hy, lz + 0.05], 0.011, 12)),
+            ("gmRoomDoor_handle", box([hx + 0.055, hy, lz + 0.05], [0.12, 0.018, 0.016])),
+            ("gmRoomDoor_handle", cylinder([hx, hy - 0.08, lz], [hx, hy - 0.08, lz + 0.006], 0.018, 16)),
         ]
         return out
 
 
-GmRoomDoorFace.no_fit = True
+def _ring_z(r_in: float, r_out: float, z: float, t: float, y: float) -> trimesh.Trimesh:
+    """直立圓環（法向 z），背面貼 z、往 +z 擠出 t，中心高 y。"""
+    m = trimesh.creation.annulus(r_in, r_out, t, sections=40)
+    m.apply_translation([0, y, z + t / 2])
+    return m
+
+
+@dataclass
+class GmRoomDoorSign:
+    """北門門牌（立體字）：藍色小牌白字「公民素養坊」、深灰大字「會議室」、英文小字「Conference Room」（照片 #5200、#4740）。
+    印在門板外側面上；原點在門板面（字的底邊不重要，高度都是中心離地），正面朝 +z。使用者要求用立體字、不要貼照片；
+    小牌上的字比實物放大（實物還有標誌，字很小，遊戲裡看不清）。尺寸以 #5200 圓窗直徑 0.36 當尺量。"""
+
+    plaque_w: float = 0.20
+    plaque_h: float = 0.075
+    plaque_y: float = 2.005
+    plaque_text: str = "公民素養坊"
+    zh_text: str = "會議室"
+    zh_size: float = 0.065
+    zh_w: float = 0.21
+    zh_y: float = 1.925
+    en_text: str = "Conference Room"
+    en_size: float = 0.034
+    en_w: float = 0.30
+    en_y: float = 1.84
+
+    def parts(self) -> list[Part]:
+        from scan.game.props.stage_doors import text_mesh
+
+        out: list[Part] = []
+        pw, ph, py = self.plaque_w, self.plaque_h, self.plaque_y
+        out.append(("gmRoomSign_blue", box([0, py, 0.002], [pw, ph, 0.004])))
+        for mat, args, kw in (
+            ("gmRoomSign_white", (self.plaque_text, ph * 0.55, 0, py, 0.004), {"depth": 0.0015, "width": pw * 0.86, "spread": True}),
+            ("gmRoomSign_text", (self.zh_text, self.zh_size, 0, self.zh_y, 0.0), {"depth": 0.003, "width": self.zh_w, "spread": True}),
+            ("gmRoomSign_text", (self.en_text, self.en_size, 0, self.en_y, 0.0), {"depth": 0.002, "width": self.en_w}),
+        ):
+            m = text_mesh(*args, **kw)
+            if m is not None:
+                out.append((mat, m))
+        return out
+
+
+@dataclass
+class GmRoomIntercom:
+    """門邊的觸控對講面板：白色外殼、上半黑色螢幕、下半小孔，右側（往門框）一小段白色線槽（照片 #4740、#4500）。原點在背面（貼牆）、y0 底離地。"""
+
+    width: float = 0.14
+    height: float = 0.13
+    depth: float = 0.03
+    y0: float = 1.585
+
+    def parts(self) -> list[Part]:
+        w, h, d, y0 = self.width, self.height, self.depth, self.y0
+        sy = y0 + h * 0.62
+        out: list[Part] = [
+            ("gmRoomCtl_white", box([0, y0 + h / 2, d / 2], [w, h, d])),
+            ("gmRoomCtl_screen", box([0, sy, d + 0.001], [w * 0.78, h * 0.5, 0.002])),
+            ("gmRoomCtl_glow", box([0, sy, d + 0.0022], [w * 0.4, h * 0.12, 0.0005])),
+            ("gmRoomCtl_white", box([w / 2 + 0.05, y0 + 0.015, 0.008], [0.10, 0.016, 0.016])),  # 線槽
+        ]
+        for i in range(5):
+            out.append(("gmRoomCtl_grey", cylinder([(i - 2) * 0.012, y0 + h * 0.17, d], [(i - 2) * 0.012, y0 + h * 0.17, d + 0.001], 0.0035, 8)))
+        return out
+
+
+@dataclass
+class GmRoomSwitch:
+    """四聯開關：白色面板、2×2 白色按鍵（中間紅色標籤）、上下排各一條黃色小標（照片 #4740、#4500）。原點在背面（貼牆）、y0 底離地。"""
+
+    width: float = 0.16
+    height: float = 0.14
+    depth: float = 0.012
+    y0: float = 1.23
+
+    def parts(self) -> list[Part]:
+        w, h, d, y0 = self.width, self.height, self.depth, self.y0
+        cy = y0 + h / 2
+        out: list[Part] = [("gmRoomCtl_white", box([0, cy, d / 2], [w, h, d]))]
+        kw, kh = w * 0.4, h * 0.3
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                x, y = sx * w * 0.22, cy + sy * h * 0.17
+                out.append(("gmRoomCtl_key", box([x, y, d + 0.004], [kw, kh, 0.008])))
+                out.append(("gmRoomCtl_red", box([x, y, d + 0.0085], [kw * 0.45, kh * 0.32, 0.001])))
+                out.append(("gmRoomCtl_yellow", box([x, cy + sy * h * 0.43, d + 0.0005], [kw * 0.35, h * 0.06, 0.001])))
+        return out
+
+
+@dataclass
+class GmRoomSticky:
+    """便利貼：淺黃色方紙，有點歪（照片 #4740、#4500）。原點在背面（貼牆）、y0 底離地。"""
+
+    width: float = 0.08
+    height: float = 0.08
+    depth: float = 0.003
+    y0: float = 1.30
+
+    def parts(self) -> list[Part]:
+        w, h, y0 = self.width, self.height, self.y0
+        m = box([0, 0, 0], [w, h, self.depth])
+        m.apply_transform(trimesh.transformations.rotation_matrix(np.radians(-8), [0, 0, 1]))
+        m.apply_translation([0, y0 + h / 2, self.depth / 2])
+        return [("gmRoomCtl_sticky", m)]
+
+
+for _c in (GmRoomDoorFace, GmRoomDoorSign, GmRoomIntercom, GmRoomSwitch, GmRoomSticky):
+    _c.no_fit = True
+del _c

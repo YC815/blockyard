@@ -486,6 +486,177 @@ class TeaRoomPaintBand:
         return [("teaRoom_blueWall", box([0, (self.y0 + self.height) / 2, 0.005], [self.length, self.height - self.y0, 0.01]))]
 
 
+def _lean(parts: list[Part], y0: float, deg: float) -> list[Part]:
+    """靠牆斜放：以底邊（y0、z 0）為軸，上緣往後（−z）倒 deg 度。"""
+    T = trimesh.transformations.rotation_matrix(-np.radians(deg), [1, 0, 0], [0, y0, 0])
+    out = []
+    for mat, m in parts:
+        m = m.copy()
+        m.apply_transform(T)
+        out.append((mat, m))
+    return out
+
+
+def _ball(r, center, scale=(1.0, 1.0, 1.0)) -> trimesh.Trimesh:
+    m = trimesh.creation.icosphere(subdivisions=2, radius=r)
+    m.apply_scale(scale)
+    m.apply_translation(center)
+    return m
+
+
+@dataclass
+class TeaRoomPhotoBoard:
+    """壁龕裡斜靠牆的灰色毛氈相片板（照片 #3060、#2940）：圓角灰板，上面用圖釘釘了十張生活照（白邊＋深色人像），
+    排成上 4、中 2、下 4。y0：壁龕底板離地；lean：往後靠的角度。原點在板子底邊中點。"""
+
+    width: float = 0.48
+    height: float = 0.36
+    t: float = 0.02
+    y0: float = 1.375
+    lean: float = 10.0
+    # 相片（板子比例座標 x −0.5…0.5、y 0…1；寬、高公尺）：照 #3060 的排法
+    photos: tuple = ((-0.33, 0.74, 0.08, 0.06), (-0.09, 0.76, 0.05, 0.07), (0.12, 0.75, 0.05, 0.07), (0.33, 0.77, 0.08, 0.055),
+                     (0.0, 0.5, 0.07, 0.055), (0.22, 0.52, 0.07, 0.055),
+                     (-0.36, 0.26, 0.06, 0.06), (-0.09, 0.24, 0.05, 0.07), (0.13, 0.27, 0.07, 0.05), (0.33, 0.25, 0.05, 0.07))
+
+    def parts(self) -> list[Part]:
+        w, h, t, y0 = self.width, self.height, self.t, self.y0
+        r = 0.03
+        face = sbox(-w / 2 + r, y0 + r, w / 2 - r, y0 + h - r).buffer(r, 8)
+        out: list[Part] = [("teaRoom_felt", m) for m in _front_extrude(face, -t / 2, t / 2)]
+        pins = ("teaRoom_red", "teaRoom_deco3", "teaRoom_deco4")
+        for k, (fx, fy, pw, ph) in enumerate(self.photos):
+            x, y = fx * w, y0 + fy * h
+            out.append(("teaRoom_photo", box([x, y, t / 2 + 0.002], [pw, ph, 0.004])))  # 白邊相紙
+            out.append(("teaRoom_photoDark", box([x, y - ph * 0.05, t / 2 + 0.005], [pw * 0.8, ph * 0.7, 0.003])))  # 人像
+            out.append((pins[k % 3], box([x, y + ph / 2 - 0.006, t / 2 + 0.009], [0.012, 0.012, 0.008])))  # 圖釘
+        return _lean(out, y0, self.lean)
+
+
+@dataclass
+class TeaRoomGiftBag:
+    """白色禮品紙袋（照片 #3060）：正面開一個大透明窗，看得到裡面坐著一隻淺棕色泰迪熊（穿條紋衣），袋口上面一條白色提繩。
+    y0：壁龕底板離地。原點在袋底中心。"""
+
+    width: float = 0.30
+    height: float = 0.34
+    depth: float = 0.13
+    y0: float = 1.375
+    t: float = 0.006
+
+    def parts(self) -> list[Part]:
+        w, h, d, y0, t = self.width, self.height, self.depth, self.y0, self.t
+        yc = y0 + h / 2
+        out: list[Part] = [("teaRoom_bag", box([0, yc, -d / 2 + t / 2], [w, h, t])),  # 背面
+                           ("teaRoom_bag", box([0, y0 + t / 2, 0], [w, t, d]))]  # 袋底
+        for s in (-1, 1):
+            out.append(("teaRoom_bag", box([s * (w / 2 - t / 2), yc, 0], [t, h, d])))  # 側面
+        # 正面：透明窗四周的白框（窗左右各留 3.5 cm、下 3.5 cm、上 6 cm）
+        side, bot, top = 0.035, 0.035, 0.06
+        zf = d / 2 - t / 2
+        out.append(("teaRoom_bag", box([0, y0 + bot / 2, zf], [w, bot, t])))
+        out.append(("teaRoom_bag", box([0, y0 + h - top / 2, zf], [w, top, t])))
+        for s in (-1, 1):
+            out.append(("teaRoom_bag", box([s * (w / 2 - side / 2), yc, zf], [side, h, t])))
+        # 提繩：袋口上方一條拱起的白繩（三段細圓柱）
+        hy = y0 + h
+        for a, b in (([-0.05, hy, 0], [-0.03, hy + 0.06, 0]), ([-0.03, hy + 0.06, 0], [0.03, hy + 0.06, 0]), ([0.03, hy + 0.06, 0], [0.05, hy, 0])):
+            out.append(("teaRoom_bag", cylinder(a, b, 0.003, 6)))
+        # 泰迪熊：坐姿，身體（條紋上衣）、頭、耳朵、口鼻、手腳
+        b0 = y0 + t
+        out.append(("teaRoom_bearShirt", _ball(0.06, [0, b0 + 0.085, -0.005], (1.0, 1.1, 0.85))))
+        out.append(("teaRoom_bear", _ball(0.055, [0, b0 + 0.19, -0.005], (1.0, 0.95, 0.85))))
+        for s in (-1, 1):
+            out.append(("teaRoom_bear", _ball(0.02, [s * 0.042, b0 + 0.24, -0.01])))  # 耳朵
+            out.append(("teaRoom_bear", _ball(0.022, [s * 0.065, b0 + 0.09, 0.01])))  # 手
+            out.append(("teaRoom_bear", _ball(0.025, [s * 0.035, b0 + 0.025, 0.03], (1.0, 0.8, 1.2))))  # 腳
+        out.append(("teaRoom_bearSnout", _ball(0.022, [0, b0 + 0.175, 0.04], (1.2, 0.9, 0.8))))
+        return out
+
+
+@dataclass
+class TeaRoomKidFrame:
+    """小朋友做的彩色裝飾相框（照片 #2940）：外圈一段段彩色泡棉框（黃、粉、綠、藍、橘輪流），角上翹出幾顆星星，
+    框裡並排兩張白紙圖畫（左邊藍灰色小動物、右邊黑色小動物）。斜靠在壁龕背板上。y0：壁龕底板離地；原點在相框底邊中點。"""
+
+    width: float = 0.44
+    height: float = 0.38
+    t: float = 0.02
+    border: float = 0.05
+    y0: float = 1.375
+    lean: float = 8.0
+
+    def parts(self) -> list[Part]:
+        w, h, t, b, y0 = self.width, self.height, self.t, self.border, self.y0
+        out: list[Part] = [("teaRoom_paper", box([0, y0 + h / 2, 0], [w - 2 * b + 0.01, h - 2 * b + 0.01, t * 0.6]))]  # 框裡的底紙
+        cols = [f"teaRoom_deco{k}" for k in range(1, 6)]
+        k = 0
+        for y in (y0 + h - b / 2, y0 + b / 2):  # 上下邊各 5 段
+            step = w / 5
+            for i in range(5):
+                out.append((cols[k % 5], box([-w / 2 + (i + 0.5) * step, y, 0], [step, b, t])))
+                k += 1
+        for sx in (-1, 1):  # 左右邊各 3 段（角已經算在上下邊）
+            step = (h - 2 * b) / 3
+            for i in range(3):
+                out.append((cols[k % 5], box([sx * (w / 2 - b / 2), y0 + b + (i + 0.5) * step, 0], [b, step, t])))
+                k += 1
+        for x, y, s, c in ((-w / 2 + 0.02, y0 + h + 0.01, 0.06, 0), (w / 2 - 0.05, y0 + h + 0.02, 0.05, 2), (-0.04, y0 + h + 0.015, 0.045, 3)):  # 翹出框的星星
+            out.append((cols[c], box([x, y, 0.004], [s, s, t * 0.8], np.pi / 4)))
+        pw, ph = (w - 2 * b - 0.03) / 2, h - 2 * b - 0.03
+        for sx, ink in ((-1, "teaRoom_drawBlue"), (1, "teaRoom_photoDark")):  # 兩張圖畫：白紙＋一團小動物
+            cx = sx * (pw / 2 + 0.008)
+            out.append(("teaRoom_paper", box([cx, y0 + h / 2, t * 0.3 + 0.002], [pw, ph, 0.004])))
+            blob = Point(0, 0).buffer(1.0, 12)
+            for m in _front_extrude(blob, t * 0.3 + 0.004, t * 0.3 + 0.008):
+                m.apply_scale([pw * 0.26, ph * 0.28, 1.0])
+                m.apply_translation([cx, y0 + h / 2 - ph * 0.04, 0])
+                out.append((ink, m))
+            out.append((ink, _ball(pw * 0.2, [cx, y0 + h / 2 + ph * 0.3, t * 0.3 + 0.004], (1.0, 1.0, 0.15))))  # 頭
+        return _lean(out, y0, self.lean)
+
+
+@dataclass
+class TeaRoomBouquet:
+    """灰色包裝紙包的白花束（照片 #2940）：立在壁龕底板上，上面一團白、米白的花，銀灰色緞帶從底部拖過壁龕底板、垂到前緣外。
+    y0：壁龕底板離地；ribbon_z：花束中心到壁龕底板前緣的距離。原點在花束底部中心。"""
+
+    height: float = 0.30
+    r: float = 0.12
+    y0: float = 1.375
+    ribbon_z: float = 0.21
+    ribbon_drop: float = 0.22
+
+    def parts(self) -> list[Part]:
+        h, r, y0 = self.height, self.r, self.y0
+        wrap = trimesh.creation.cone(radius=r, height=h, sections=16)  # 尖端朝下的包裝紙
+        wrap.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))  # 圓錐沿 +z → 尖端朝 −y
+        wrap.apply_translation([0, y0 + h, 0])
+        out: list[Part] = [("teaRoom_wrap", wrap)]
+        rng = np.random.default_rng(7)
+        for k in range(9):  # 花：包裝紙口上一圈＋中間幾朵
+            a, rr = k * 2.4, (0.065 if k < 6 else 0.02)
+            out.append(("teaRoom_flower" if k % 3 else "teaRoom_paper", _ball(0.045 + 0.01 * rng.random(), [rr * np.cos(a), y0 + h + 0.03 + 0.04 * (k >= 6), rr * np.sin(a)])))
+        for x in (-0.02, 0.025):  # 緞帶：沿底板拖到前緣，再垂下去
+            out.append(("teaRoom_ribbon", box([x, y0 + 0.003, self.ribbon_z / 2], [0.02, 0.004, self.ribbon_z])))
+            out.append(("teaRoom_ribbon", box([x, y0 - self.ribbon_drop / 2, self.ribbon_z + 0.004], [0.02, self.ribbon_drop, 0.004])))
+        return out
+
+
+@dataclass
+class TeaRoomPlaque:
+    """壁龕裡立著的小牌子（照片 #2940：中間壁龕深藍色桌牌、右邊壁龕紅色紅包袋）：一塊有顏色的薄板。mat：材質名；y0：底部離地。"""
+
+    width: float = 0.17
+    height: float = 0.06
+    depth: float = 0.03
+    y0: float = 1.375
+    mat: str = "teaRoom_blueSign"
+
+    def parts(self) -> list[Part]:
+        return [(self.mat, box([0, self.y0 + self.height / 2, 0], [self.width, self.height, self.depth]))]
+
+
 for _c in (TeaRoomAcCassette, TeaRoomCeilFan, TeaRoomGrille, TeaRoomPanelLight, TeaRoomDownlight, TeaRoomCove, TeaRoomFlexDuct, TeaRoomRaceway):
     _c.no_fit = True
 del _c

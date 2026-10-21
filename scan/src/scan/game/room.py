@@ -120,14 +120,15 @@ def door_parts(L: Layout, spec: dict, top_y: float) -> list:
     for d, rect in zip(spec.get("doors", []), door_rects(L, spec)):
         c, a, n = door_frame(L, d)
         w, h = d.get("width", 0.9), d.get("height", DOOR_H)
+        lw = d.get("leaf", w)  # 門板寬：預設＝門洞寬；門洞為了好走加寬過的，門板照實際寬（鉸鏈仍在門洞 hinge 那端）
         yaw = np.arctan2(n[0], n[1])
         for m in slab_geom(rect, L.floor_y + h, top_y):
             out.append((wall_zone(L, spec, c), m))
         side = 1.0 if d.get("hinge", "right") == "right" else -1.0
         hinge = c + a * side * (w / 2 - 0.03)
-        leaf = hinge + n * (w / 2)
-        out.append(("door_wood", box([leaf[0], L.floor_y + h / 2, leaf[1]], [0.04, h - 0.01, w - 0.06], yaw)))
-        grip = hinge + n * (w - 0.12)  # 門把：橫穿門板的短棒，在離鉸鏈遠的那一端
+        leaf = hinge + n * (lw / 2)
+        out.append(("door_wood", box([leaf[0], L.floor_y + h / 2, leaf[1]], [0.04, h - 0.01, lw - 0.06], yaw)))
+        grip = hinge + n * (lw - 0.12)  # 門把：橫穿門板的短棒，在離鉸鏈遠的那一端
         out.append(("black_metal", box([grip[0], L.floor_y + 1.0, grip[1]], [0.14, 0.03, 0.03], yaw)))
     return out
 
@@ -667,8 +668,9 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
         if name in mats:
             continue
         fb = fallback.get(name, (0.6, 0.6, 0.6))
-        if name in picked:  # 清單顏色可以帶 alpha（< 1 半透明，例如煙色玻璃上蓋）
-            mats[name] = Mat(tuple(srgb_to_linear(picked[name]["srgb"])), alpha=float(picked[name].get("alpha", 1.0)))
+        if name in picked:  # 清單顏色可以帶 alpha（< 1 半透明，例如煙色玻璃上蓋）、emissive（sRGB 發光，例如窗外天空）
+            mats[name] = Mat(tuple(srgb_to_linear(picked[name]["srgb"])), alpha=float(picked[name].get("alpha", 1.0)),
+                             emissive=tuple(srgb_to_linear(picked[name].get("emissive", (0.0, 0.0, 0.0)))))
             progress(f"材質 {name}：清單指定 {picked[name]['srgb']}（{picked[name].get('from', '')}）")
             continue
         c = scan_color(parts.meshes[name], lookup)

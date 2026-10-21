@@ -235,3 +235,118 @@ class ZzRoomSlab:
 
 
 ZzRoomSlab.no_fit = True
+
+
+def _heart(cx: float, cy: float, s: float):
+    """愛心（shapely）：兩個圓＋轉 45° 的方塊，寬約 s。"""
+    from shapely import affinity
+    from shapely.geometry import Point, box as sbox
+    from shapely.ops import unary_union
+
+    r = s * 0.27
+    sq = affinity.rotate(sbox(-r, -r, r, r), 45, origin=(0, 0))
+    g = unary_union([sq, Point(-r * 0.7, r * 0.7).buffer(r, 16), Point(r * 0.7, r * 0.7).buffer(r, 16)])
+    return affinity.translate(g, cx, cy - r * 0.35)
+
+
+def _bull(cx: float, cy: float, w: float):
+    """奔跑的牛（剪影，shapely，寬約 w、頭朝 +x）：身體橢圓、頭、牛角、四條斜腿、尾巴。照片 #5088、#5040 的紅色標誌（造型是示意）。"""
+    from shapely import affinity
+    from shapely.geometry import LineString, Point
+    from shapely.ops import unary_union
+
+    k = w / 1.0
+    body = affinity.scale(Point(0, 0).buffer(1.0, 32), 0.36 * k, 0.17 * k)
+    head = affinity.rotate(affinity.scale(Point(0, 0).buffer(1.0, 24), 0.11 * k, 0.08 * k), -25, origin=(0, 0))
+    head = affinity.translate(head, 0.40 * k, 0.04 * k)
+    lw = 0.035 * k
+    pieces = [body, head,
+              LineString([(0.42 * k, 0.10 * k), (0.47 * k, 0.21 * k), (0.42 * k, 0.26 * k)]).buffer(lw * 0.5),  # 牛角
+              LineString([(-0.34 * k, 0.05 * k), (-0.50 * k, 0.12 * k)]).buffer(lw * 0.45)]  # 尾巴
+    for x0, dx in ((-0.24, -0.12), (-0.12, 0.06), (0.14, 0.14), (0.25, -0.06)):  # 四條腿：前後腳往外跨
+        pieces.append(LineString([(x0 * k, -0.08 * k), ((x0 + dx) * k, -0.30 * k)]).buffer(lw * 0.5))
+    g = unary_union(pieces)
+    return affinity.translate(g, cx, cy + 0.04 * k)
+
+
+def _flat(g, z0: float, depth: float) -> list[trimesh.Trimesh]:
+    """把 XY 平面上的 shapely 圖形往 +z 擠出（背面在 z0）。"""
+    out = []
+    for p in getattr(g, "geoms", [g]):
+        if p.area < 1e-8:
+            continue
+        m = trimesh.creation.extrude_polygon(p, depth)
+        m.apply_translation([0, 0, z0])
+        out.append(m)
+    return out
+
+
+@dataclass
+class ZzRoomSignDoor:
+    """自主學習室門牌門面（正門朝房間那面，取代原本的照片貼圖，回報 #13）：
+    灰褐木紋貼皮（幾道淺深橫紋）、上方藍色小牌（白色愛心標誌＋白字「晶格坊」）、深灰立體字「自主學習室」、
+    英文小字「Self-learning Room」、中間淡黃綠圓牌（白邊、紅色奔牛標誌）、銀色下壓式門把。
+    照片 #4104（最正對）、#5088、#5040、#4400；尺寸以 #4104 門寬 0.72 m 換算（約 400 px/m），高度從門板頂往下量。
+    原點在門板朝房間那面的中間地面，+z 朝房間；門板本身（0.04 厚、鉸鏈在 +x 側）由清單 doors 長出。"""
+
+    width: float = 0.72  # 門板寬（room.py：門寬 0.78 − 0.06）
+    bottom: float = 0.005
+    top: float = 2.045  # 門板頂（room.py：DOOR_H 2.05 − 0.005）
+    cx: float = 0.02  # 門牌、圓牌中心往鉸鏈側偏一點（#4104）
+    plaque_w: float = 0.185
+    plaque_h: float = 0.08
+    plaque_y: float = 1.955
+    plaque_text: str = "晶格坊"
+    zh_text: str = "自主學習室"
+    zh_size: float = 0.064
+    zh_w: float = 0.36
+    zh_y: float = 1.86
+    en_text: str = "Self-learning Room"
+    en_size: float = 0.03
+    en_w: float = 0.33
+    en_y: float = 1.79
+    disc_r: float = 0.19
+    disc_y: float = 1.485
+    handle_x: float = -0.27  # 門把在離鉸鏈遠的那側（room.py 的黑色門把棒同一處）
+    handle_y: float = 1.0
+
+    def parts(self) -> list[Part]:
+        from scan.game.props.stage_doors import text_mesh
+
+        w, cx = self.width, self.cx
+        out: list[Part] = []
+        v = 0.003  # 貼皮厚
+        out.append(("zzSign_wood", box([0, (self.bottom + self.top) / 2, v / 2], [w, self.top - self.bottom, v])))
+        # 木紋：幾道細橫紋（固定的高度與明暗，不用亂數）
+        for y, h, dark in ((0.12, 0.012, 1), (0.31, 0.02, 0), (0.47, 0.008, 1), (0.66, 0.016, 1), (0.83, 0.01, 0),
+                                          (1.12, 0.014, 1), (1.27, 0.009, 0), (1.70, 0.012, 1), (2.00, 0.01, 0)):
+            out.append(("zzSign_grain_dark" if dark else "zzSign_grain_light", box([0, y, v + 0.0003], [w - 0.01, h, 0.0006])))
+        z = v + 0.0006
+        # 藍色小牌：白色愛心標誌＋白字
+        pw, ph, py = self.plaque_w, self.plaque_h, self.plaque_y
+        out.append(("zzSign_navy", box([cx, py, z + 0.002], [pw, ph, 0.004])))
+        lx = cx - pw * 0.30
+        out += [("zzSign_white", m) for m in _flat(_heart(lx, py, ph * 0.42), z + 0.004, 0.0008)]
+        m = text_mesh(self.plaque_text, ph * 0.36, cx + pw * 0.12, py, z + 0.004, depth=0.0008, width=pw * 0.5)
+        if m is not None:
+            out.append(("zzSign_white", m))
+        # 立體字
+        for txt, size, width, y, spread in ((self.zh_text, self.zh_size, self.zh_w, self.zh_y, True),
+                                            (self.en_text, self.en_size, self.en_w, self.en_y, False)):
+            m = text_mesh(txt, size, cx, y, z, depth=0.002, width=width, spread=spread)
+            if m is not None:
+                out.append(("zzSign_text", m))
+        # 圓牌：白邊＋淡黃綠底＋紅牛
+        r, dy = self.disc_r, self.disc_y
+        out.append(("zzSign_rim", disc_z(cx, dy, z, z + 0.002, r, 48)))
+        out.append(("zzSign_disc", disc_z(cx, dy, z + 0.002, z + 0.003, r - 0.008, 48)))
+        out += [("zzSign_red", m2) for m2 in _flat(_bull(cx, dy + 0.01, 0.14), z + 0.003, 0.0008)]
+        # 銀色下壓門把：圓座＋短頸＋往門中間伸的把手
+        hx, hy = self.handle_x, self.handle_y
+        out.append(("zzroom_steel", disc_z(hx, hy, z, z + 0.012, 0.03, 20)))
+        out.append(("zzroom_steel", cylinder([hx, hy, z + 0.01], [hx, hy, z + 0.06], 0.011, 10)))
+        out.append(("zzroom_steel", box([hx + 0.06, hy, z + 0.06], [0.13, 0.018, 0.018])))
+        return out
+
+
+ZzRoomSignDoor.no_fit = True

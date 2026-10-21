@@ -386,3 +386,40 @@ def test_load_spec_appends_zones_from_part_files(tmp_path):
     (tmp_path / "parts" / "walls.json").write_text(json.dumps({"wall_zones": [{"name": "b"}], "floor_zones": [{"name": "c"}]}))
     spec = load_spec(tmp_path / "i.json")
     assert [z["name"] for z in spec["wall_zones"]] == ["a", "b"] and [z["name"] for z in spec["floor_zones"]] == ["c"]
+
+
+def test_window_sits_in_front_of_wall_with_sky_behind_frame():
+    from scan.game.props.xf_win import XfWindow
+
+    parts = XfWindow(width=1.7, y0=0.85, height=1.35).parts()
+    lo = np.min([m.bounds[0] for _, m in parts], 0)
+    hi = np.max([m.bounds[1] for _, m in parts], 0)
+    assert lo[2] >= 0 and lo[0] == pytest.approx(-0.85) and hi[0] == pytest.approx(0.85)  # 不鑽進牆、寬度剛好是窗洞
+    assert lo[1] == pytest.approx(0.85) and hi[1] == pytest.approx(2.2)
+    sky = [m for n, m in parts if n.startswith("xfWin_sky")]
+    frame = [m for n, m in parts if n == "xfWin_frame"]
+    assert sky and max(m.bounds[1][2] for m in sky) < min(m.bounds[1][2] for m in frame)  # 天空在窗框後面
+
+
+def test_widened_door_keeps_real_leaf_width_at_hinge():
+    from scan.game.layout import Layout
+    from scan.game.room import door_parts
+
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [4, 0], [4, 3], [0, 3]], float))
+    same = door_parts(L, {"doors": [{"u": 2.0, "v": 0.0, "rot": 0, "width": 0.9, "hinge": "right"}]}, 2.6)
+    wide = door_parts(L, {"doors": [{"u": 1.8, "v": 0.0, "rot": 0, "width": 1.3, "hinge": "right", "leaf": 0.9}]}, 2.6)  # 門洞往鉸鏈另一頭加寬 0.4
+    a, b = ([m for mat, m in p if mat == "door_wood"][0] for p in (same, wide))
+    assert np.allclose(a.bounds, b.bounds)  # 門板大小、位置都不變
+
+
+def test_tea_niche_decor_sits_on_niche_board():
+    from scan.game.props import tea_room as T
+
+    for c in (T.TeaRoomPhotoBoard, T.TeaRoomGiftBag, T.TeaRoomKidFrame, T.TeaRoomBouquet, T.TeaRoomPlaque):
+        parts = c(y0=1.375).parts()
+        lo = np.min([m.bounds[0] for n, m in parts if n != "teaRoom_ribbon"], 0)  # 花束緞帶垂到壁龕前緣外，另外算
+        hi = np.max([m.bounds[1] for _, m in parts], 0)
+        assert lo[1] == pytest.approx(1.375, abs=0.005), c.__name__  # 站在壁龕底板上，不浮、不陷
+        assert hi[1] < 1.375 + 0.5 and hi[0] - lo[0] < 0.5 and lo[2] > -0.15, c.__name__  # 塞得進壁龕（寬 1.03、深 0.37、拱頂 2.05）
+    wrap = T.TeaRoomBouquet().parts()[0][1]
+    assert wrap.bounds[1][1] - wrap.bounds[0][1] == pytest.approx(0.30)  # 包裝紙直立（圓錐沒躺平）

@@ -242,3 +242,78 @@ class GmBarExtinguisher:
 
 # 吊燈：不讓擬合移動或刪掉
 GmBarLamp.no_fit = True
+
+
+@dataclass
+class GmBarHealthDoor:
+    """保健室門（東牆、關著，不開洞貼牆畫）：近黑色門框、木紋門板（橫紋）、上方白色門牌立體字「保健室」、紅色菱形「福」字春聯、
+    中間圓窗（暗玻璃、裡面貼一張粉紅邊白告示）、右側銀色撥桿把手（照片 #5808、#5916、#6204；使用者回報：門不要用貼的，用模型）。
+    高度照原本照片方塊投影（框頂 2.20）量：門牌中心 1.81、圓窗中心 1.46、福 1.97、把手 1.09。原點在背面（貼牆）、正面朝 +z，把手在 +x 側。"""
+
+    width: float = 0.87
+    height: float = 2.2
+    frame: float = 0.065
+    depth: float = 0.025
+    win_r: float = 0.19
+    win_h: float = 1.46
+    off: float = 0.04  # 圓窗、門牌往把手那側偏
+
+    def parts(self) -> list[Part]:
+        from scan.game.props.stage_doors import text_mesh
+
+        w, h, f, d = self.width, self.height, self.frame, self.depth
+        lz = d - 0.01  # 門板正面
+        lw = w - 2 * f
+        out: list[Part] = [
+            ("gmBarDoor_frame", bx(-w / 2, -w / 2 + f, 0, h, 0, d)),
+            ("gmBarDoor_frame", bx(w / 2 - f, w / 2, 0, h, 0, d)),
+            ("gmBarDoor_frame", bx(-w / 2, w / 2, h - f, h, 0, d)),
+            ("gmBarDoor_leaf", bx(-lw / 2, lw / 2, 0, h - f, 0, lz)),
+        ]
+        # 橫向木紋細線（避開圓窗、門牌）
+        for k in range(26):
+            y = 0.05 + k * 0.08 + 0.02 * ((k * 7) % 3)
+            if y > h - f - 0.03:
+                break
+            sw = lw * (0.5 + 0.15 * ((k * 5) % 4))
+            x = (lw - sw) / 2 * (1 if k % 2 else -1) * 0.8
+            if abs(y - self.win_h) < self.win_r + 0.02 or abs(y - 1.81) < 0.13:
+                continue
+            out.append(("gmBarDoor_grain", box([x, y, lz + 0.0005], [sw, 0.004 + 0.002 * (k % 2), 0.001])))
+        # 圓窗：暗玻璃＋窗後一張告示（粉紅邊白紙）
+        cx, wy = self.off, self.win_h
+        out.append(("gmBarDoor_glass", cylinder([cx, wy, lz], [cx, wy, lz + 0.002], self.win_r, 40)))
+        out.append(("gmBarDoor_pink", box([cx, wy, lz + 0.0025], [0.27, 0.19, 0.001])))
+        out.append(("gmBarDoor_paper", box([cx, wy + 0.005, lz + 0.0032], [0.24, 0.13, 0.001])))
+        for i in range(3):
+            out.append(("gmBarDoor_ink", box([cx, wy + 0.035 - i * 0.03, lz + 0.0038], [0.18, 0.008, 0.0005])))
+        # 門牌：白板（灰邊）＋立體字「保健室」＋小字示意線
+        py = 1.81
+        out.append(("gmBarDoor_grey", box([cx, py, lz + 0.002], [0.31, 0.22, 0.004])))
+        out.append(("gmBarDoor_paper", box([cx, py, lz + 0.0045], [0.29, 0.2, 0.001])))
+        m = text_mesh("保健室", 0.055, cx, py + 0.05, lz + 0.005, depth=0.002, width=0.16, spread=True)
+        if m is not None:
+            out.append(("gmBarDoor_ink", m))
+        for i in range(3):
+            out.append(("gmBarDoor_grey", box([cx, py - 0.015 - i * 0.025, lz + 0.0052], [0.22 - 0.03 * (i == 2), 0.006, 0.0005])))
+        # 福：紅色菱形春聯＋黑色立體「福」字
+        fx, fy, s = lw / 2 - 0.1, 1.97, 0.15
+        sq = box([0, 0, 0], [s, s, 0.001])
+        sq.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 4, [0, 0, 1]))
+        sq.apply_translation([fx, fy, lz + 0.0005])
+        out.append(("gmBarDoor_red", sq))
+        m = text_mesh("福", 0.09, fx, fy, lz + 0.001, depth=0.0015)
+        if m is not None:
+            out.append(("gmBarDoor_ink", m))
+        # 銀色撥桿把手（右側，撥桿往門中間伸）
+        hx, hy = lw / 2 - 0.07, 1.09
+        out += [
+            ("gmBarDoor_handle", cylinder([hx, hy, lz], [hx, hy, lz + 0.012], 0.028, 20)),
+            ("gmBarDoor_handle", cylinder([hx, hy, lz + 0.012], [hx, hy, lz + 0.05], 0.011, 12)),
+            ("gmBarDoor_handle", box([hx - 0.055, hy, lz + 0.05], [0.12, 0.018, 0.016])),
+            ("gmBarDoor_handle", cylinder([hx, hy - 0.08, lz], [hx, hy - 0.08, lz + 0.006], 0.018, 16)),
+        ]
+        return out
+
+
+GmBarHealthDoor.no_fit = True
