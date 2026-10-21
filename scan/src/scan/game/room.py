@@ -554,7 +554,7 @@ def photo_box_mats(L: Layout, spec: dict, frames, tex_dir: Path, lookup=None, pr
         ppm = min(300, 1200 / max(pb.width, pb.height))
         near = frames if pb.pick is None else [f for f in frames if abs(f[1].idx - pb.pick) <= 6]  # 指定幀：牆後空間的背板要挑沒人、沒反光的那張
         img, score = plane_patch(near, c, e1, e2, pb.width, px=max(8, int(pb.width * ppm)), size_v=pb.height, px_v=max(8, int(pb.height * ppm)),
-                                 max_dist=max(2.6, 1.3 * max(pb.width, pb.height) + 0.8), tol=pb.tol)
+                                 max_dist=max(2.6, 1.3 * max(pb.width, pb.height) + 0.8) if pb.pick is None else 8.0, tol=pb.tol)
         if img is None:
             col = scan_color([m for _, m in parts_], lookup) if lookup is not None else None
             col = np.asarray(it.get("srgb", col if col is not None else (0.6, 0.6, 0.6)))
