@@ -6,6 +6,8 @@
 # 跑完寫 <場景>/場景.json：segments（順序）、created、model（耗時、警告）。
 # 輸出格式同 build-raw.sh：「總步驟 N」、「== i 名稱」、「-- i 名稱：…」、失敗印「失敗：」、最後一行開頭「完成。」。
 # 對齊不用 RTAB-Map 合併 db：它的跨段閉環在跨域＋跨域小空間上三次只接上一次。見 scan/src/scan/merge.py。
+# 以前合併過（原點相同）的段沿用舊場景的對齊，只比新加的段。
+# 融合用快速模式（3 cm、不烘貼圖）：合併場景只給遊戲版量格局、對齊，不看掃描版。
 set -euo pipefail
 export PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 unset SCAN_DATA_DIR
@@ -53,7 +55,7 @@ echo "合併 $* → 場景 ${NAME}"
 echo "總步驟 2"
 mkdir -p "$SCENE"
 rm -rf "$EXPORT"
-step 1 "對齊並融合" "$SCAN" merge "${SEGS[@]}" --name "$NAME" --out "$EXPORT"
+step 1 "對齊並融合" "$SCAN" merge "${SEGS[@]}" --name "$NAME" --out "$EXPORT" --preview
 step 2 "build" "$SCAN" build "$EXPORT" --name "$NAME" --out "$OUT" --imu "${SEGS[0]}/raw"
 mv "$EXPORT" "$OUT/export"
 

@@ -52,7 +52,7 @@ def test_add_icp_loops_links_shifted_chunk_once(tmp_path, monkeypatch):
         return [(np.arange(4), _cloud(_room())), (np.arange(4, 8), shifted)]
 
     monkeypatch.setattr(chunkalign, "open_segs", lambda paths: [None])
-    monkeypatch.setattr(chunkalign, "camera_poses", lambda db: [])
+    monkeypatch.setattr(chunkalign, "camera_poses", lambda db, floor_fix=True: [])
     monkeypatch.setattr(chunkalign, "match_frames", lambda segs, poses: frames)
     monkeypatch.setattr(chunkalign, "_chunk_clouds", clouds)
     assert chunkalign.add_icp_loops(db, tmp_path, progress=lambda m: None) == chunkalign.LINKS_PER_CHUNK

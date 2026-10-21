@@ -7,6 +7,7 @@ RTAB-Map 合併 db 時的跨段閉環不穩定：跨域＋跨域小空間同樣�
 
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,7 @@ MIN_MATCHES = 30  # 特徵配對少於這個數不做 PnP
 MIN_INLIERS = 25  # PnP 內點少於這個數不採用
 AGREE_M, AGREE_DEG = 0.10, 3.0  # 投票：位移差 10 cm、偏航差 3° 內算同意
 MIN_VOTES = 3  # 至少幾組同意才相信
+SAMPLE = 4  # 對齊先每幾張關鍵幀抽 1 張比
 MAX_TILT_DEG = 5.0  # 兩段都對準重力，對齊結果的傾斜超過這個代表配錯
 
 
@@ -121,15 +123,18 @@ def vote(candidates: list[tuple[np.ndarray, int]]) -> tuple[np.ndarray, int] | N
 def align(ref: list[Keyframe], other: list[Keyframe], progress=print) -> tuple[np.ndarray, int]:
     """other 的地圖 → ref 的地圖。找不到足夠一致的重疊丟 ValueError。"""
     matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
-    cands = []
-    for i, b in enumerate(other):
-        for a in ref:
-            r = relative_pose(a, b, matcher)
-            if r is not None:
-                cands.append(r)
-        if (i + 1) % 50 == 0:
-            progress(f"對齊：比對 {i + 1}/{len(other)} 張關鍵幀，找到 {len(cands)} 組重疊")
-    res = vote(cands)
+    for sub in (other[::SAMPLE], other):  # 暴力比對很慢（1000×500 張要 20 分鐘）：先每 SAMPLE 張抽 1 張，票不夠再全比
+        cands = []
+        for i, b in enumerate(sub):
+            for a in ref:
+                r = relative_pose(a, b, matcher)
+                if r is not None:
+                    cands.append(r)
+            if (i + 1) % 50 == 0:
+                progress(f"對齊：比對 {i + 1}/{len(sub)} 張關鍵幀，找到 {len(cands)} 組重疊")
+        res = vote(cands)
+        if res is not None:
+            break
     if res is None:
         raise ValueError(f"兩段找不到足夠一致的重疊（候選 {len(cands)} 組，至少要 {MIN_VOTES} 組一致）：錄的時候要從上一段拍過的地方開始或結束")
     T, n = res
@@ -138,13 +143,21 @@ def align(ref: list[Keyframe], other: list[Keyframe], progress=print) -> tuple[n
     return T, n
 
 
-def chain(names: list[str], kfs: list[list[Keyframe]], align_fn, progress=print) -> list[np.ndarray]:
+def chain(names: list[str], kfs: list[list[Keyframe]], align_fn, progress=print, known: dict[int, np.ndarray] | None = None) -> list[np.ndarray]:
     """第一段是原點；其他段不管參數順序，每輪挑一段接得上「已接好的全部關鍵幀」的接進來（會把它的 T_wc 改成原點座標）。
     回傳每段（參數順序）→ 原點的 4×4。某段接不上就先試下一段，全部都接不上才丟 ValueError。
-    錄影順序不一定等於拍到彼此的順序：自主教室 → 小舞台 頭尾沒拍到同一處，小舞台 → 走廊 → 自主教室 才接得上。"""
+    錄影順序不一定等於拍到彼此的順序：自主教室 → 小舞台 頭尾沒拍到同一處，小舞台 → 走廊 → 自主教室 才接得上。
+    known：{段索引: 已知的 → 原點 4×4}，當作已經接好。"""
     Ts: list[np.ndarray | None] = [np.eye(4)] + [None] * (len(kfs) - 1)
     ref = list(kfs[0])
     pending = list(range(1, len(kfs)))
+    for i, T in (known or {}).items():  # 以前合併過的段直接用舊的對齊，不重比
+        for k in kfs[i]:
+            k.T_wc = T @ k.T_wc
+        ref += kfs[i]
+        Ts[i] = T
+        pending.remove(i)
+        progress(f"{names[i]} 沿用以前的對齊")
     while pending:
         for i in pending:
             try:
@@ -181,11 +194,53 @@ def add_parser(sub) -> None:
     p.add_argument("segments", type=Path, nargs="+", help="段資料夾；第一個是座標原點")
     p.add_argument("--name", required=True, help="新場景名")
     p.add_argument("--out", type=Path, required=True, help="輸出資料夾（網格原檔與軌跡）")
+    p.add_argument("--preview", action="store_true", help="快速融合：3 cm 格子、每 3 幀融合 1 幀、不烘貼圖（遊戲版只拿合併網格量格局）")
     p.set_defaults(run=run)
 
 
+def known_transforms(seg_dirs: list[Path], segs_poses: list[list[tuple[float, np.ndarray]]]) -> dict[int, np.ndarray]:
+    """同專案以前合併過、原點相同的場景裡已經有的段 → 它們接到原點的 4×4（從那個場景的位姿檔反推）。挑共用段最多的場景；推不出來的段照常對齊。"""
+    from scan.fuse import R_BASE_OPTICAL
+    from scan.meshio import find_mesh, find_poses, load_poses
+
+    names = [d.name for d in seg_dirs]
+    best = None
+    for meta in sorted((seg_dirs[0].parent.parent / "場景").glob("*/場景.json")):
+        try:
+            segs = json.loads(meta.read_text())["segments"]
+            poses = find_poses(find_mesh(meta.parent / "模型" / "export"))
+        except (OSError, ValueError, KeyError):
+            continue
+        shared = [n for n in segs if n in names[1:]]
+        if segs[0] == names[0] and poses and shared and (best is None or len(shared) > len(best[1])):
+            best = (poses, shared, meta.parent.name)
+    if best is None:
+        return {}
+    poses_path, shared, scene = best
+    stamps = [line.split()[0] for line in poses_path.read_text().splitlines() if line.strip() and not line.startswith("#")]
+    by_stamp = dict(zip(stamps, load_poses(poses_path)))
+    out = {}
+    for name in shared:
+        i = names.index(name)
+        A = []
+        for st, P in segs_poses[i]:
+            if f"{st:.6f}" in by_stamp:
+                B = P.copy()
+                B[:3, :3] = P[:3, :3] @ R_BASE_OPTICAL.T  # 位姿檔存的是 base_link
+                A.append(by_stamp[f"{st:.6f}"] @ np.linalg.inv(B))
+        if not A:
+            continue
+        Am = A[len(A) // 2]
+        if max(np.linalg.norm(a[:3, 3] - Am[:3, 3]) for a in A) > 0.01:  # map.db 重算過，舊對齊不能用
+            continue
+        out[i] = Am
+    if out:
+        print(f"沿用場景 {scene} 的對齊：{'、'.join(names[i] for i in out)}", flush=True)
+    return out
+
+
 def run(args) -> int:
-    from scan.fuse import FULL, fuse, match_frames, open_segs, write_base_poses
+    from scan.fuse import FULL, PREVIEW, fuse, match_frames, open_segs, write_base_poses
     from scan.rtab import camera_poses
 
     out = args.out
@@ -196,7 +251,7 @@ def run(args) -> int:
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
     try:
-        names, segs_poses, segs_frames, segs_kfs = [], [], [], []
+        names, segs_poses, segs_frames = [], [], []
         for seg_dir in args.segments:
             name = seg_dir.name
             db, raw = seg_dir / "map.db", seg_dir / "raw"
@@ -205,18 +260,20 @@ def run(args) -> int:
             (seg,) = open_segs([raw])
             poses = level(camera_poses(db), seg)
             frames = match_frames([seg], poses)
-            kfs = keyframes(frames)
-            print(f"{name}：{len(frames)} 幀、{len(kfs)} 張關鍵幀", flush=True)
+            print(f"{name}：{len(frames)} 幀", flush=True)
             names.append(name)
             segs_poses.append(poses)
             segs_frames.append(frames)
-            segs_kfs.append(kfs)
-        Ts = chain(names, segs_kfs, lambda ref, kfs: align(ref, kfs, progress=lambda m: print(m, flush=True)))
+        known = known_transforms(args.segments, segs_poses)
+        # 全部都沿用舊對齊就不用挑關鍵幀（四段要 10 分鐘）
+        segs_kfs = [[] for _ in names] if len(known) == len(names) - 1 else [keyframes(f) for f in segs_frames]
+        Ts = chain(names, segs_kfs, lambda ref, kfs: align(ref, kfs, progress=lambda m: print(m, flush=True)),
+                   progress=lambda m: print(m, flush=True), known=known)
         all_frames, all_poses = [], []
         for T, poses, frames in zip(Ts, segs_poses, segs_frames):  # 照參數順序寫出，跟以前一樣
             all_poses += [(st, T @ P) for st, P in poses]
             all_frames += [(s, row, T @ P) for s, row, P in frames]
-        fuse(all_frames, tmp, args.name, FULL, progress=lambda m: print(m, flush=True))
+        fuse(all_frames, tmp, args.name, PREVIEW if args.preview else FULL, progress=lambda m: print(m, flush=True))
         write_base_poses(tmp / f"{args.name}_poses.txt", all_poses)
         if out.exists():
             out.rmdir()

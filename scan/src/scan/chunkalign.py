@@ -100,7 +100,7 @@ def add_icp_loops(db: Path, raw: Path, progress=print) -> int:
     import open3d as o3d
 
     (seg,) = open_segs([raw])
-    poses = camera_poses(db)
+    poses = camera_poses(db, floor_fix=False)  # 連線加在圖上，用圖本身的位姿（db 旁可能還留著上次的地板修正，等一下才重算）
     frames = match_frames([seg], poses)
     con = sqlite3.connect(db)
     try:

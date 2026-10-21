@@ -94,3 +94,20 @@ def test_chain_does_not_depend_on_argument_order():
 def test_chain_reports_segments_that_never_connect():
     with pytest.raises(ValueError, match="B"):
         chain(["A", "B"], [_fake_seg(0.0), _fake_seg(1.0)], lambda ref, kfs: (_ for _ in ()).throw(ValueError("x")), progress=lambda m: None)
+
+
+def test_chain_skips_known_segments_and_aligns_the_rest_against_them():
+    # B 以前合併過（known），C 只跟 B 有重疊：B 不重比，C 要能接上 B
+    known_B = _T(30, (1, 2, 0))
+    calls = []
+
+    def align_fn(ref, kfs):
+        calls.append(kfs[0].xyz[0, 0])
+        if any(k.xyz[0, 0] == 1.0 for k in ref):
+            return _T(0, (0, 1, 0)), 5
+        raise ValueError("沒重疊")
+
+    Ts = chain(["A", "B", "C"], [_fake_seg(0.0), _fake_seg(1.0), _fake_seg(2.0)], align_fn, progress=lambda m: None, known={1: known_B})
+    assert calls == [2.0]
+    assert Ts[1] == pytest.approx(known_B)
+    assert Ts[2] == pytest.approx(_T(0, (0, 1, 0)))

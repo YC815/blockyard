@@ -103,8 +103,6 @@ else
   step 3 "重算軌跡" "$SCAN" rtab reprocess "$RAWDB" --out "$DB_TMP" --odom
   mv "$DB_TMP" "$DB"
 fi
-# 地板高度修正跟著這次的軌跡算（下面視需要重算），舊的不能留：讀位姿時會被套用
-rm -f "$SEG/floor_fix.json"
 # 跟丟一兩幀就另開的地圖用陀螺儀接回去（已經接過的不重複加，所以沿用的 map.db 也會補上）
 "$SCAN" rtab bridge "$DB" --raw "$RAW"
 KEYS="$(sqlite3 -readonly "$DB" "SELECT COUNT(*) FROM Node WHERE weight <> -1;")"  # 中間幀 weight 是 −1
@@ -124,8 +122,11 @@ fi
 # 影像閉環接不上的整塊偏移（自主教室最後 2 分鐘偏 35 cm、左右牆各兩份），用形狀對齊補；已加過的先刪再重算
 "$SCAN" rtab icp "$DB" --raw "$RAW"
 # 段.json 標了 "flat_floor": true（同一層樓、沒有高台台階）：把軌跡高度漂移修平（走廊：一直跟丟，地板飄高 0.8 m）
+# 修正跟著這次的軌跡算、讀位姿時會被套用：有標的段直接覆寫（不先刪：中途取消會把修正弄丟，走廊地板飄 0.8 m），沒標的刪掉舊的
 if "$PY" -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("flat_floor") else 1)' "$SEG/段.json" 2>/dev/null; then
   "$SCAN" rtab floor "$DB" --raw "$RAW"
+else
+  rm -f "$SEG/floor_fix.json"
 fi
 CHECK_OUT="$("${CHECK[@]}")"
 while IFS= read -r line; do

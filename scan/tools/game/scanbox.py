@@ -14,7 +14,7 @@ if cache.exists():
 else:
     m = trimesh.load(glb, force="mesh")
     pts, fi = trimesh.sample.sample_surface_even(m, 4_000_000, seed=0)
-    cols = np.asarray(m.visual.to_color().vertex_colors, float)[:, :3][m.faces[fi]].mean(1)
+    cols = np.asarray((m.visual.to_color() if hasattr(m.visual, "to_color") else m.visual).vertex_colors, float)[:, :3][m.faces[fi]].mean(1)
     del m
     tmp = cache.with_suffix(f".{np.random.randint(1e9)}.npz")
     np.savez(tmp, pts=pts.astype(np.float32), cols=cols.astype(np.uint8)); tmp.rename(cache)

@@ -224,10 +224,10 @@ def footprint(pts, nrm, floor_y: float, yaw_deg: float):
         j = hier[0][i][2]
         while j >= 0:
             r = _ring(cs[j], o, wall_uv, wall_n)
-            if r is not None and abs(cv2.contourArea(cs[j])) * FP_PX**2 >= 0.05:
+            if r is not None and len(r) >= 3 and abs(cv2.contourArea(cs[j])) * FP_PX**2 >= 0.05:  # 規整後可能退化成線（3 cm 網格的小洞）
                 holes.append(r)
             j = hier[0][j][0]
-        if shell is not None:
+        if shell is not None and len(shell) >= 3:
             polys.append(Polygon(shell, holes).buffer(0))
     g = unary_union(polys)
     return affinity.rotate(g, yaw_deg, origin=(0, 0), use_radians=False)
