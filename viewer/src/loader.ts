@@ -3,6 +3,7 @@ import {
   BufferGeometry,
   DoubleSide,
   type Group,
+  type Light,
   type Material,
   type Mesh,
   MeshBasicMaterial,
@@ -28,12 +29,22 @@ export async function loadScene(base: string, onProgress?: (msg: string) => void
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   onProgress?.('載入場景網格…');
   const render = (await loader.loadAsync(`${base}/${info.render}`)).scene;
+  dropLights(render);
   if (info.shading === 'lit') doubleSided(render);
   else toUnlit(render);
   onProgress?.('載入碰撞網格…');
   const collision = (await loader.loadAsync(`${base}/${info.collision}`)).scene;
   const bvh = new MeshBVH(collisionGeometryFrom(collision));
   return { info, render, bvh };
+}
+
+/** 遊戲版的 scene.glb 帶著給遊戲引擎用的點光源；網頁照 scene.json 的 lights 自己打燈，拿掉免得亮兩倍。 */
+export function dropLights(root: Object3D): void {
+  const lights: Object3D[] = [];
+  root.traverse((o) => {
+    if ((o as Light).isLight) lights.push(o);
+  });
+  for (const l of lights) l.removeFromParent();
 }
 
 /** 遊戲版（lit）：保留材質受光照，只改成雙面（理由同 toUnlit）。 */

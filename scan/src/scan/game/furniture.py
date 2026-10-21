@@ -341,6 +341,8 @@ class PhotoBox:
     height: float = 1.0
     y0: float = 0.0
     key: str = "photo"  # 材質名：正面 key、其他面 key_side（組房間時用清單的 id）
+    pick: int | None = None  # 指定錄影幀號（取附近幾幀裡最清楚的）；None＝自動挑最正對的
+    tol: float | None = None  # 遮擋檢查的深度容許（公尺）；背板（封住沒掃到的空間，照片內容在牆後面）給大數字＝不檢查
 
     def parts(self) -> list[Part]:
         w, d, h, y0 = self.width, self.depth, self.height, self.y0

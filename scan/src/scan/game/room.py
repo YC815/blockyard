@@ -17,7 +17,7 @@ import trimesh
 from scan.game import furniture as F
 from scan.game.layout import Layout, measure, to_room, to_world
 from scan.game.materials import horizontal_patch, median_color, plane_patch, srgb_to_linear, tileable
-from scan.game.mesh import Mat, Parts, box, slab_geom, wall, wall_segments
+from scan.game.mesh import Mat, Parts, box, finish_glb, slab_geom, wall, wall_segments
 
 KINDS = {"DiningTable": F.DiningTable, "ShellChair": F.ShellChair, "BarTable": F.BarTable, "Carrel": F.Carrel, "BarStool": F.BarStool,
          "Banquette": F.Banquette, "Pendant": F.Pendant, "WallBoard": F.WallBoard, "PhotoBox": F.PhotoBox, "Workbench": F.Workbench,
@@ -196,9 +196,9 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
         whole = {"poly": ms["region"]}
         wall_c = ms.get("colors", {}).get("wall")
         out["wall_zones"].append(zone(dict(whole, **({"srgb": wall_c["srgb"], "from": wall_c.get("from", "")} if wall_c else {})), f"{name}/wall"))
-        floor_c = ms.get("colors", {}).get("floor")  # 指定顏色優先：照片截的地板在合併場景裡常被別段的反光、偏色拉走
-        out["floor_zones"].append(zone(dict(whole, **({"srgb": floor_c["srgb"], "from": floor_c.get("from", "")} if floor_c else
-                                                         {"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor"))
+        floor_c = ms.get("colors", {}).get("floor")  # 指定顏色優先：照片截的地板在合併場景裡常被別段的反光、偏色拉走；兩個都有就是照片紋理校成這個顏色
+        out["floor_zones"].append(zone(dict(whole, **({"srgb": floor_c["srgb"], "from": floor_c.get("from", "")} if floor_c else {}),
+                                            **({"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor"))
         if "walls" in ms:
             walls = Polygon(ms["walls"]).buffer(0).difference(cut)
             holes = [h for h in ms.get("wall_holes", []) if not cut.contains(Polygon(h))]
@@ -452,24 +452,36 @@ def wall_zone(L: Layout, spec: dict, mid_xz) -> str:
     return "wall"
 
 
+def solid(area):
+    """shapely 幾何只留外圈、洞補滿。柱子、房間之間沒掃到的夾層四周都有牆，底下照樣鋪地板、蓋天花板：
+    網頁是雙面材質看不出來，匯到遊戲引擎（背面剔除）會從縫裡看到外面。"""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    return unary_union([Polygon(g.exterior) for g in getattr(area, "geoms", [area]) if not g.is_empty])
+
+
 def ceiling_pieces(L: Layout, spec: dict) -> list:
     """[(材質名, shapely 範圍, 離地高度)]：自動量的天花板層（ceiling0、ceiling1…），被清單 ceiling_zones（h：離地高度）蓋過的地方換成指定高度。
     自動量的常把中央挑高當成整片降板（跨域：中央實際 3.03 m，量成 2.36 m，吊燈、捲線器都被藏在上面）。"""
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
 
-    area = L.footprint if L.footprint is not None else Polygon(L.outline)
+    area = solid(L.footprint if L.footprint is not None else Polygon(L.outline))
     zones = [(z["name"], zone_poly(L, z).intersection(area), float(z["h"])) for z in spec.get("ceiling_zones", [])]
     cover = unary_union([g for _, g, _ in zones]) if zones else Polygon()
     out = [(f"ceiling{k}", poly.buffer(0).difference(cover), h) for k, (poly, h) in enumerate(L.ceilings)]  # 自動量的降板可能自相交
-    return [(n, g, h) for n, g, h in out + zones if not g.is_empty]
+    # 自動量的天花板沒蓋到的（牆邊、手寫牆線外推的地方、房間交界）用最高那層補滿：匯到遊戲引擎抬頭不會看到天空
+    k, (_, hi) = max(enumerate(L.ceilings), key=lambda e: e[1][1], default=(0, (None, 2.6)))
+    rest = area.difference(unary_union([g for _, g, _ in out + zones]))
+    return [(n, g, h) for n, g, h in out + zones + [(f"ceiling{k}", rest, hi)] if not g.is_empty and g.area > 1e-4]
 
 
 def floor_pieces(L: Layout, spec: dict) -> list:
     """[(材質名, shapely 範圍)]：清單 floor_zones 依序切走自己的範圍，剩下的是 floor。"""
     from shapely.geometry import Polygon
 
-    rest = L.footprint if L.footprint is not None else Polygon(L.outline)
+    rest = solid(L.footprint if L.footprint is not None else Polygon(L.outline))
     out = []
     for z in spec.get("floor_zones", []):
         zp = zone_poly(L, z)
@@ -540,8 +552,9 @@ def photo_box_mats(L: Layout, spec: dict, frames, tex_dir: Path, lookup=None, pr
         c, e1, e2 = pb.front()
         c, e1, e2 = T[:3, :3] @ c + T[:3, 3], T[:3, :3] @ e1, T[:3, :3] @ e2
         ppm = min(300, 1200 / max(pb.width, pb.height))
-        img, score = plane_patch(frames, c, e1, e2, pb.width, px=max(8, int(pb.width * ppm)), size_v=pb.height, px_v=max(8, int(pb.height * ppm)),
-                                 max_dist=max(2.6, 1.3 * max(pb.width, pb.height) + 0.8))
+        near = frames if pb.pick is None else [f for f in frames if abs(f[1].idx - pb.pick) <= 6]  # 指定幀：牆後空間的背板要挑沒人、沒反光的那張
+        img, score = plane_patch(near, c, e1, e2, pb.width, px=max(8, int(pb.width * ppm)), size_v=pb.height, px_v=max(8, int(pb.height * ppm)),
+                                 max_dist=max(2.6, 1.3 * max(pb.width, pb.height) + 0.8), tol=pb.tol)
         if img is None:
             col = scan_color([m for _, m in parts_], lookup) if lookup is not None else None
             col = np.asarray(it.get("srgb", col if col is not None else (0.6, 0.6, 0.6)))
@@ -558,20 +571,28 @@ def photo_box_mats(L: Layout, spec: dict, frames, tex_dir: Path, lookup=None, pr
     return mats
 
 
+def recolor(img: np.ndarray, srgb) -> np.ndarray:
+    """BGR 照片逐通道縮放，平均色變成 srgb（0–1）：留紋理、換顏色。"""
+    gain = np.asarray(srgb, float)[::-1] * 255 / np.maximum(img.reshape(-1, 3).mean(0), 1)
+    return np.clip(img * gain, 0, 255).astype(np.uint8)
+
+
 def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floor_nrm, parts: Parts, lookup, progress=print) -> dict[str, Mat]:
     tex_dir.mkdir(parents=True, exist_ok=True)
     mats = {"black_metal": Mat((0.02, 0.02, 0.02), roughness=0.45, metallic=0.7), "gold": Mat((0.75, 0.55, 0.2), roughness=0.3, metallic=1.0),
             "glass": Mat((0.75, 0.85, 0.85), roughness=0.05, alpha=0.18),
             "lamp_glow": Mat((1.0, 1.0, 1.0), emissive=(1.0, 0.95, 0.85))}
 
-    def patch(name, center_xz, y, size, tile):
+    def patch(name, center_xz, y, size, tile, srgb=None):
         img, score = horizontal_patch(frames, center_xz, y, size, L.yaw_deg)
         if img is None:
             progress(f"材質 {name}：找不到合適的照片，用顏色")
             return None
+        if srgb is not None:  # 紋理照片、顏色照清單：照片常被窗光、白平衡帶得偏灰偏藍
+            img = recolor(img, srgb)
         p = tex_dir / f"{name.replace('/', '_')}.jpg"
         cv2.imwrite(str(p), tileable(img), [cv2.IMWRITE_JPEG_QUALITY, 90])
-        progress(f"材質 {name}：從照片截 {size} m 見方（分數 {score:.0f}）")
+        progress(f"材質 {name}：從照片截 {size} m 見方（分數 {score:.0f}）" + (f"，平均色校成 {srgb}" if srgb is not None else ""))
         return Mat((1.0, 1.0, 1.0), texture=p, tile=tile)
 
     def items(t):
@@ -589,10 +610,12 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
     ok = density > np.percentile(density, 60)
     g = g[ok]
     free = np.asarray(spec["floor_patch"], float) if "floor_patch" in spec else g[np.argmax(np.min(np.linalg.norm(g[:, None] - occupied[None], axis=2), 1))]
-    floor_c = spec.get("colors", {}).get("floor")  # 指定顏色優先（同合併場景）：反光、偏色的地板截不到好照片
-    if floor_c:
+    floor_c = spec.get("colors", {}).get("floor")  # 指定顏色優先（同合併場景）：反光、偏色的地板截不到好照片；也有 floor_patch 就用照片紋理、校成這個顏色
+    if floor_c and "floor_patch" not in spec:
         progress(f"材質 floor：清單指定 {floor_c['srgb']}（{floor_c.get('from', '')}）")
-    mats["floor"] = (Mat(tuple(srgb_to_linear(floor_c["srgb"]))) if floor_c else patch("floor", to_world(free, L.yaw_deg), L.floor_y, 0.8, 0.8)) or Mat((0.7, 0.68, 0.64))
+        mats["floor"] = Mat(tuple(srgb_to_linear(floor_c["srgb"])))
+    else:
+        mats["floor"] = patch("floor", to_world(free, L.yaw_deg), L.floor_y, 0.8, 0.8, floor_c and floor_c["srgb"]) or Mat((0.7, 0.68, 0.64))
     tables = [it for it in spec["items"] if spec["types"][it["type"]]["kind"] == "DiningTable"]  # 木紋從第一張餐桌的桌面截（合併場景的類型名有模組前綴）
     th = spec["types"][tables[0]["type"]].get("height", 0.74) if tables else 0.0
     mats["wood"] = (patch("wood", item_world(L, tables[0])[:2], L.floor_y + th, 0.5, 0.5) if tables else None) or Mat((0.72, 0.56, 0.38))
@@ -604,7 +627,7 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
             if "patch" in z:
                 size = z.get("size", 0.8)
                 if kind == "floor":
-                    m = patch(name, to_world(np.array(z["patch"][:2]), L.yaw_deg), L.floor_y, size, size)
+                    m = patch(name, to_world(np.array(z["patch"][:2]), L.yaw_deg), L.floor_y, size, size, z.get("srgb"))
                 else:
                     c, e1, e2 = wall_patch_frame(L, *z["patch"][:3])
                     img, score = plane_patch(frames, c, e1, e2, size, tol=z.get("depth_tol"))
@@ -731,6 +754,7 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
         "stats": {"renderFaces": int(sum(len(g.faces) for g in sc.geometry.values())), "items": len(spec["items"])},
     }
     (out / "scene.json").write_text(json.dumps(info, ensure_ascii=False, indent=2))
+    finish_glb(out / "scene.glb", info["lights"])
     progress(f"完成：{out}（{info['stats']['renderFaces']} 面、{len(spec['items'])} 件家具）")
     return out
 

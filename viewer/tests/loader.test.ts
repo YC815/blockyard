@@ -1,6 +1,6 @@
-import { BoxGeometry, DoubleSide, Group, Mesh, type MeshBasicMaterial, MeshStandardMaterial, Texture } from 'three';
+import { BoxGeometry, DoubleSide, Group, Mesh, type MeshBasicMaterial, MeshStandardMaterial, PointLight, Texture } from 'three';
 import { describe, expect, it } from 'vitest';
-import { collisionGeometryFrom, doubleSided, toUnlit } from '../src/loader';
+import { collisionGeometryFrom, doubleSided, dropLights, toUnlit } from '../src/loader';
 
 describe('loader helpers', () => {
   it('collision geometry applies world transforms and merges meshes', () => {
@@ -41,5 +41,17 @@ describe('loader helpers', () => {
     doubleSided(root);
     expect(mesh.material).toBe(mat);
     expect(mat.side).toBe(DoubleSide);
+  });
+
+  it('dropLights removes the engine point lights baked into scene.glb (web lights come from scene.json)', () => {
+    const root = new Group();
+    const mesh = new Mesh(new BoxGeometry(), new MeshStandardMaterial());
+    const inner = new Group();
+    inner.add(new PointLight(), new PointLight());
+    root.add(mesh, new PointLight(), inner);
+    dropLights(root);
+    const left: string[] = [];
+    root.traverse((o) => left.push(o.type));
+    expect(left).toEqual(['Group', 'Mesh', 'Group']);
   });
 });

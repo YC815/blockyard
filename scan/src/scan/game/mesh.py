@@ -143,3 +143,34 @@ def wall(a, b, inward, y0: float, y1: float, thick: float = 0.12) -> trimesh.Tri
 def walls(outline_xz: np.ndarray, y0: float, y1: float, thick: float = 0.12) -> list[trimesh.Trimesh]:
     """沿輪廓每一段蓋一面牆（見 wall_segments、wall）。"""
     return [wall(a, b, n, y0, y1, thick) for a, b, n in wall_segments(outline_xz)]
+
+
+LIGHT_CD = 60.0  # 天花板嵌燈約 800 lm ≈ 60 cd
+LIGHT_RANGE = 7.0
+
+
+def finish_glb(path: Path, lights) -> None:
+    """匯到遊戲引擎用：材質全部雙面（網頁本來就雙面畫；引擎背面剔除會讓單片、反向的面變成洞），
+    燈寫成 KHR_lights_punctual 點光源（Unity glTFast、Godot、Blender、Unreal 會直接帶進來；網頁照 scene.json 自己打燈）。"""
+    import json
+    import struct
+
+    b = path.read_bytes()
+    jlen = struct.unpack_from("<I", b, 12)[0]
+    doc = json.loads(b[20:20 + jlen])
+    rest = b[20 + jlen:]
+    for m in doc.get("materials", []):
+        m["doubleSided"] = True
+    if lights:
+        doc.setdefault("extensionsUsed", []).append("KHR_lights_punctual")
+        doc.setdefault("extensions", {})["KHR_lights_punctual"] = {
+            "lights": [{"type": "point", "color": [1.0, 0.95, 0.88], "intensity": LIGHT_CD, "range": LIGHT_RANGE}]}
+        nodes = doc.setdefault("nodes", [])
+        first = len(nodes)
+        nodes += [{"name": f"light_{i}", "translation": [float(c) for c in p], "extensions": {"KHR_lights_punctual": {"light": 0}}}
+                  for i, p in enumerate(lights)]
+        doc["scenes"][doc.get("scene", 0)].setdefault("nodes", []).extend(range(first, len(nodes)))
+    j = json.dumps(doc, separators=(",", ":")).encode()
+    j += b" " * (-len(j) % 4)
+    out = struct.pack("<I", len(j)) + b"JSON" + j + rest
+    path.write_bytes(b[:8] + struct.pack("<I", 12 + len(out)) + out)

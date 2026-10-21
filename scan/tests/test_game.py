@@ -131,10 +131,15 @@ def test_merge_modules_moves_items_like_the_segment_transform(tmp_path, monkeypa
     assert [z["name"] for z in spec["wall_zones"]] == ["A/wall"] and spec["wall_zones"][0]["srgb"] == [0.5, 0.5, 0.5]
     assert spec["floor_zones"][0]["name"] == "A/floor" and len(spec["floor_zones"][0]["patch"]) == 2
 
-    mod["colors"]["floor"] = {"srgb": [0.7, 0.6, 0.5]}  # 指定地板色就不用照片取樣
+    mod["colors"]["floor"] = {"srgb": [0.7, 0.6, 0.5]}  # 地板色＋取樣點：照片紋理校成這個顏色
     (tmp_path / "m.json").write_text(json.dumps(mod))
     spec = merge_modules(tmp_path, {"modules": [{"name": "A", "segment": "段A", "spec": "m.json"}]}, Ls, tmp_path)
-    assert spec["floor_zones"][0]["srgb"] == [0.7, 0.6, 0.5] and "patch" not in spec["floor_zones"][0] and "floor" not in spec["colors"]
+    assert spec["floor_zones"][0]["srgb"] == [0.7, 0.6, 0.5] and len(spec["floor_zones"][0]["patch"]) == 2 and "floor" not in spec["colors"]
+
+    del mod["floor_patch"]  # 只有顏色：純色
+    (tmp_path / "m.json").write_text(json.dumps(mod))
+    spec = merge_modules(tmp_path, {"modules": [{"name": "A", "segment": "段A", "spec": "m.json"}]}, Ls, tmp_path)
+    assert spec["floor_zones"][0]["srgb"] == [0.7, 0.6, 0.5] and "patch" not in spec["floor_zones"][0]
 
 
 def test_merge_modules_exclude_hands_an_area_to_another_module(tmp_path, monkeypatch):
@@ -219,6 +224,52 @@ def test_ceiling_zones_override_measured_heights():
     names = {n: (g.area, h) for n, g, h in out}
     assert names["high"] == (pytest.approx(8.0), 3.03)
     assert names["ceiling0"] == (pytest.approx(24.0 - 8.0), 2.36)  # 降板只剩外圈
+
+
+def test_floor_and_ceiling_are_sealed_for_game_engines():
+    from shapely.geometry import Polygon
+    from shapely.geometry import box as sbox
+
+    from scan.game.layout import Layout
+    from scan.game.room import ceiling_pieces, floor_pieces
+
+    hole = [[2, 1], [3, 1], [3, 2], [2, 2]]  # 柱子：四周有牆，底下也要鋪地板、蓋天花板
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [6, 0], [6, 4], [0, 4]], float),
+               ceilings=[(sbox(0, 0, 3, 4), 2.4), (sbox(3, 0, 5, 4), 2.9)])
+    L.footprint = Polygon([[0, 0], [6, 0], [6, 4], [0, 4]], [hole])
+    assert sum(g.area for _, g in floor_pieces(L, {})) == pytest.approx(24.0)
+    out = ceiling_pieces(L, {})
+    assert sum(g.area for _, g, _ in out) == pytest.approx(24.0)
+    assert [(n, h) for n, g, h in out if g.bounds[0] >= 5 - 1e-6] == [("ceiling1", 2.9)]  # 沒量到的補最高那層
+
+
+def test_recolor_keeps_texture_and_matches_color():
+    from scan.game.room import recolor
+
+    rng = np.random.default_rng(0)
+    img = np.clip(rng.normal([150, 140, 130], 10, (64, 64, 3)), 0, 255).astype(np.uint8)  # BGR，偏藍灰
+    out = recolor(img, [0.76, 0.72, 0.66])
+    assert np.allclose(out.reshape(-1, 3).mean(0)[::-1] / 255, [0.76, 0.72, 0.66], atol=0.01)
+    assert out[..., 1].std() > 5  # 紋理還在
+
+
+def test_finish_glb_double_sided_and_lights(tmp_path):
+    import json
+    import struct
+
+    from scan.game.mesh import Mat, Parts, box, finish_glb
+
+    P = Parts()
+    P.add("a", box([0, 0, 0], [1, 1, 1]))
+    P.scene({"a": Mat()}).export(tmp_path / "s.glb")
+    finish_glb(tmp_path / "s.glb", [[1, 2.5, 3], [4, 2.5, 6]])
+    b = (tmp_path / "s.glb").read_bytes()
+    assert struct.unpack_from("<I", b, 8)[0] == len(b)
+    doc = json.loads(b[20:20 + struct.unpack_from("<I", b, 12)[0]])
+    assert all(m["doubleSided"] for m in doc["materials"])
+    lights = [n for n in doc["nodes"] if "extensions" in n]
+    assert [n["translation"] for n in lights] == [[1, 2.5, 3], [4, 2.5, 6]]
+    assert len(trimesh.load(tmp_path / "s.glb").geometry) == 1  # 讀得回來
 
 
 def test_class_can_opt_out_of_fitting():
