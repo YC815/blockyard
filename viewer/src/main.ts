@@ -1,25 +1,22 @@
 import './style.css';
 import {
   BufferGeometry,
-  Color,
   DoubleSide,
   Euler,
   Group,
-  HemisphereLight,
   LineBasicMaterial,
   LineLoop,
   PerspectiveCamera,
-  PointLight,
   Ray,
   Scene,
   Vector3,
-  WebGLRenderer,
 } from 'three';
 import { PointerLockControls } from 'three/examples/jsm/controls/PointerLockControls.js';
 import { type FitItem, footprint, type GameFit, gameOf, itemLabel, nearbyItems, nearestItem, parseFit, scanSourceId, toRoom, toWorld } from './game';
 import { GamePanel } from './gamepanel';
 import { Hud } from './hud';
 import { Keys, readMove } from './input';
+import { makeRenderer, sceneLights, setBackground } from './lights';
 import { type LoadedScene, loadScene } from './loader';
 import { addNote, ask, disposePin, fetchNotes, type Note, NotesPanel, pin, pinFor, STATUS_COLOR, snapshot, updateNote } from './notes';
 import { floorBelow, IDLE, Player } from './player';
@@ -38,16 +35,7 @@ interface World {
 
 function makeWorld(loaded: LoadedScene): World {
   const root = new Group();
-  root.add(loaded.render);
-  if (loaded.info.shading === 'lit') {
-    // 遊戲版沒有烘進去的光影：天光＋地面反光打底，吊燈位置放點光源
-    root.add(new HemisphereLight(0xffffff, 0x8a7a66, 1.0));
-    for (const p of loaded.info.lights ?? []) {
-      const l = new PointLight(0xfff2e0, 4, 7, 1.5);
-      l.position.set(...p);
-      root.add(l);
-    }
-  }
+  root.add(loaded.render, ...sceneLights(loaded.info));
   return { loaded, root };
 }
 
@@ -89,12 +77,12 @@ async function main(): Promise<void> {
     return;
   }
   const hud = new Hud(document.getElementById('hud')!);
-  const renderer = new WebGLRenderer({ antialias: true });
+  const renderer = makeRenderer();
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
   document.body.append(renderer.domElement);
   const scene = new Scene();
-  scene.background = new Color(0x202428);
+  setBackground(scene);
   const camera = new PerspectiveCamera(75, innerWidth / innerHeight, 0.05, 500);
   camera.rotation.order = 'YXZ';
 

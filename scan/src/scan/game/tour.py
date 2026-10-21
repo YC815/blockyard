@@ -5,7 +5,7 @@
 3. 貪婪挑鏡頭：每顆鏡頭從中點看得到的地板格（家具所在的格加權）扣掉已經看過的，挑新看到最多的；
    鏡頭數依地板面積（每 10 m² 一顆，4–18 顆），新看到的太少就提早停。
 4. 從出生點附近開始，照最近鄰排成一條路線；每顆 ease-in-out 前推、輕微橫搖，鏡頭之間短暫交叉淡化。
-5. Blender（EEVEE，照 scene.json 的燈）逐幀渲染，ffmpeg 編成 H.264。
+5. 用網頁走動模式同一套 three.js 畫法逐幀渲染（viewer/scripts/tour-render.mjs：Vite＋無頭 Chrome，用 GPU），ffmpeg 編成 H.264。
 輸出在 遊戲版/<名>/導覽/：tour.mp4、shots.json（鏡頭）、plan.png（鏡頭畫在平面圖上）。"""
 import json
 import math
@@ -16,6 +16,8 @@ from pathlib import Path
 
 import numpy as np
 
+from scan.paths import REPO
+
 CELL = 0.1
 EYE = 1.45  # 鏡頭離地（比站著的眼睛低一點，畫面比較穩）
 PITCH = -7.0  # 往下看幾度
@@ -24,7 +26,7 @@ CLEAR_START = 0.45  # 起點離障礙物至少（公尺）
 CLEAR_PATH = 0.35  # 前推路上離障礙物至少
 SPEED = 0.42  # 前推速度（公尺／秒）：1.2 m 約 3 秒、2.1 m 約 5 秒
 FADE = 0.35  # 鏡頭之間交叉淡化（秒）
-BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
+RENDERER = REPO / "viewer" / "scripts" / "tour-render.mjs"
 
 
 def grids(sp: Path) -> dict:
@@ -144,7 +146,7 @@ def plan(G: dict, n_max: int | None = None) -> tuple[list[dict], dict]:
 
 
 def camera_frames(G: dict, shots: list[dict], fps: int) -> list[dict]:
-    """每顆鏡頭逐幀的 c2w（OpenCV 相機：看 +z、y 往下，給 bl_lit 用）。前推用 smoothstep，同時橫搖 4°。"""
+    """每顆鏡頭逐幀的 c2w（OpenCV 相機：看 +z、y 往下）。前推用 smoothstep，同時橫搖 4°。"""
     y = G["fy"] + EYE
     frames = []
     for s, shot in enumerate(shots):
@@ -208,17 +210,19 @@ def render(sp: Path, out_dir: Path, fps: int = 30, width: int = 1280, progress=p
     with tempfile.TemporaryDirectory() as tmp:
         cj = Path(tmp) / "cams.json"
         cj.write_text(json.dumps({"width": Wd, "height": Hd, "fx": fy, "cx": Wd / 2, "cy": Hd / 2, "frames": frames}))
-        progress(f"Blender 渲染 {len(frames)} 幀（{Wd}×{Hd}）")
-        proc = subprocess.Popen([BLENDER, "-b", "-P", str(Path(__file__).with_name("bl_tour.py")), "--", str(model / "scene.glb"), str(model / "scene.json"), str(cj), tmp],
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        progress(f"渲染 {len(frames)} 幀（{Wd}×{Hd}）")
+        node = shutil.which("node") or "/opt/homebrew/bin/node"
+        proc = subprocess.Popen([node, str(RENDERER), str(model), str(cj), tmp], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         done = 0
         for line in proc.stdout:
-            if line.startswith("TOUR_FRAME"):
-                done += 1
-                if done % max(1, len(frames) // 100) == 0:
-                    progress(f"{done}/{len(frames)}")  # 管理頁的子進度（同 scan convert 的「n/N」）
+            if not line.startswith("TOUR_FRAME"):
+                progress(line.rstrip())  # GPU 名稱、每幀時間、錯誤訊息
+                continue
+            done += 1
+            if done % max(1, len(frames) // 100) == 0:
+                progress(f"{done}/{len(frames)}")  # 管理頁的子進度（同 scan convert 的「n/N」）
         if proc.wait() != 0 or done < len(frames):
-            raise RuntimeError(f"Blender 渲染失敗（{done}/{len(frames)} 幀）")
+            raise RuntimeError(f"渲染失敗（{done}/{len(frames)} 幀）")
         progress("剪接、編碼")
         tmp_mp4 = out_dir / "tour.tmp.mp4"
         enc = subprocess.Popen([shutil.which("ffmpeg") or "ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{Wd}x{Hd}", "-r", str(fps), "-i", "-",
@@ -226,7 +230,7 @@ def render(sp: Path, out_dir: Path, fps: int = 30, width: int = 1280, progress=p
         nf = round(FADE * fps)
         by_shot: dict[int, list[str]] = {}
         for f in frames:
-            by_shot.setdefault(f["shot"], []).append(f"{tmp}/{f['name']}.png")
+            by_shot.setdefault(f["shot"], []).append(f"{tmp}/{f['name']}.jpg")
         tail: list[np.ndarray] = []
         for s in sorted(by_shot):
             names = by_shot[s]

@@ -27,8 +27,9 @@ function scenes(): Plugin {
 function mountAdmin(middlewares: Connect.Server, httpServer: { once(e: 'close', f: () => void): unknown } | null): void {
   const runner = new JobRunner({ root: ROOT, projectsDir: PROJECTS_DIR });
   middlewares.use('/api', apiHandler({ runner }));
-  // 測試會開真的 dev server（scenes-mount.test.ts），不能讓它去跑工作紀錄裡排隊的工作
-  if (process.env.VITEST) return;
+  // 測試會開真的 dev server（scenes-mount.test.ts）、導覽影片渲染（scripts/tour-render.mjs，本身就是管理頁排的工作）也會開，
+  // 都不能讓它去跑工作紀錄裡排隊的工作
+  if (process.env.VITEST || process.env.SCAN_NO_JOBS) return;
   runner.start();
   httpServer?.once('close', () => runner.stop());
 }
@@ -50,6 +51,8 @@ export default defineConfig({
   build: {
     // three 本身就約 700 kB，而且這個 viewer 一開場就要用到全部程式，拆包沒有好處；不要為了預設的 500 kB 門檻一直警告。
     chunkSizeWarningLimit: 1024,
+    // tour-render.html：導覽影片逐幀渲染用的頁面（scripts/tour-render.mjs 開）
+    rolldownOptions: { input: { main: path.join(here, 'index.html'), tour: path.join(here, 'tour-render.html') } },
   },
   test: { environment: 'node' },
 });
