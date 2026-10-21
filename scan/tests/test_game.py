@@ -137,6 +137,26 @@ def test_merge_modules_moves_items_like_the_segment_transform(tmp_path, monkeypa
     assert spec["floor_zones"][0]["srgb"] == [0.7, 0.6, 0.5] and "patch" not in spec["floor_zones"][0] and "floor" not in spec["colors"]
 
 
+def test_merge_modules_exclude_hands_an_area_to_another_module(tmp_path, monkeypatch):
+    import json
+
+    import scan.share
+    from scan.game.layout import Layout
+    from scan.game.room import merge_modules
+
+    monkeypatch.setattr(scan.share, "segment_to_scene", lambda *a: {"段A": np.eye(4)})
+    mod = {"frame": {"yaw_deg": 0.0}, "region": [[0, 0], [10, 0], [10, 4], [0, 4]], "walls": [[0, 0], [10, 0], [10, 4], [0, 4]], "types": {"t": {"kind": "DiningTable"}},
+           "items": [{"type": "t", "u": 2.0, "v": 2.0, "rot": 0, "id": "keep"}, {"type": "t", "u": 8.0, "v": 2.0, "rot": 0, "id": "gone"}],
+           "doors": [{"u": 9.0, "v": 0.0, "rot": 0, "width": 0.8}], "colors": {}}
+    (tmp_path / "m.json").write_text(json.dumps(mod))
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.zeros((0, 2)))
+    spec = merge_modules(tmp_path, {"modules": [{"name": "A", "segment": "段A", "spec": "m.json", "exclude": [[6, -1], [11, -1], [11, 5], [6, 5]]}]}, L, tmp_path)
+    assert [it["id"] for it in spec["items"]] == ["A-keep"] and not spec.get("doors")
+    (o,) = spec["wall_outlines"]
+    assert max(u for u, _ in o["poly"]) == pytest.approx(6.0) and max(u for u, _ in o["region"]) == pytest.approx(6.0)
+    spec = merge_modules(tmp_path, {"modules": [{"name": "A", "segment": "段A", "spec": "m.json", "remove_ids": ["keep"]}]}, L, tmp_path)
+    assert [it["id"] for it in spec["items"]] == ["A-gone"]
+
 def test_tidy_squares_rotations_and_lines_up_rows():
     from scan.game.room import tidy
 
@@ -303,3 +323,15 @@ def test_tour_camera_looks_along_yaw_and_slightly_down():
     assert fwd[[0, 2]] / np.linalg.norm(fwd[[0, 2]]) == pytest.approx(heading(math.radians(90)), abs=1e-9)
     assert fwd[1] == pytest.approx(math.sin(math.radians(-7)))
     assert T[:3, 1][1] < 0  # OpenCV 的 y 朝下
+
+
+def test_load_spec_appends_zones_from_part_files(tmp_path):
+    import json
+
+    from scan.game.room import load_spec
+
+    (tmp_path / "parts").mkdir()
+    (tmp_path / "i.json").write_text(json.dumps({"includes": ["parts/*.json"], "types": {}, "items": [], "wall_zones": [{"name": "a"}]}))
+    (tmp_path / "parts" / "walls.json").write_text(json.dumps({"wall_zones": [{"name": "b"}], "floor_zones": [{"name": "c"}]}))
+    spec = load_spec(tmp_path / "i.json")
+    assert [z["name"] for z in spec["wall_zones"]] == ["a", "b"] and [z["name"] for z in spec["floor_zones"]] == ["c"]

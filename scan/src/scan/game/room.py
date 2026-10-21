@@ -63,7 +63,7 @@ def world_frames(seg_dir: Path, step: int = 3):
 
 def load_spec(path: Path) -> dict:
     """讀清單；includes（相對於清單的 glob，例如 "parts/*.json"）的片段依檔名順序合進來：types、colors 補沒有的，items、doors、not_seats 接在後面，
-    remove_ids 列的 id 從清單拿掉，override_types 直接換掉同名類型的定義，walls／wall_holes（手寫牆線）蓋過清單的。
+    分區（wall_zones、floor_zones、ceiling_zones）也接在後面；remove_ids 列的 id 從清單拿掉，override_types 直接換掉同名類型的定義，walls／wall_holes（手寫牆線）蓋過清單的。
     一件物件一個片段檔，好幾個人可以同時寫不同物件。"""
     spec = json.loads(path.read_text())
     drop = set()
@@ -74,7 +74,7 @@ def load_spec(path: Path) -> dict:
                 spec.setdefault(key, {})
                 for k, v in part.get(key, {}).items():
                     spec[key].setdefault(k, v)
-            for key in ("items", "doors", "not_seats", "ceiling_zones"):
+            for key in ("items", "doors", "not_seats", "ceiling_zones", "wall_zones", "floor_zones"):
                 spec[key] = spec.get(key, []) + part.get(key, [])
             spec.update({k: part[k] for k in ("walls", "wall_holes") if k in part})
             spec["types"].update(part.get("override_types", {}))  # 換掉既有類型的定義（自主教室的椅子換成精修版）
@@ -135,8 +135,10 @@ def door_parts(L: Layout, spec: dict, top_y: float) -> list:
 def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
     """合併場景的清單＝各模組（每個空間在自己那段錄影的房間座標裡寫的清單）搬到場景的房間座標，再加上場景自己的項目。
     spec["modules"]：[{"name", "segment"（段資料夾名）, "spec"（清單路徑，相對於場景清單）}]。模組清單要有 frame（yaw_deg）與 region（房間座標多邊形：
-    這個空間的範圍）；模組的牆色（colors.wall）、地板色（colors.floor，沒有就用取樣點 floor_patch）、分區只套在 region 裡。類型、id 前面加模組名，不會撞名。"""
-    from shapely.geometry import Polygon
+    這個空間的範圍）；模組的牆色（colors.wall）、地板色（colors.floor，沒有就用取樣點 floor_patch）、分區只套在 region 裡。類型、id 前面加模組名，不會撞名。
+    模組可以帶 exclude（模組房間座標多邊形）：這塊交給別的模組（例如走廊順便掃到的一角，那間教室另外掃了），region、牆線挖掉，裡面的物件、門拿掉；
+    remove_ids：再點名拿掉模組的物件（交接處兩邊都做了的門板）。"""
+    from shapely.geometry import Point, Polygon
 
     from scan.share import segment_to_scene
 
@@ -156,6 +158,12 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
             q = M @ [x, 0.0, z, 1.0]
             return [round(float(c), 4) for c in to_room(np.array([q[0], q[2]]), L.yaw_deg)]
 
+        ms["items"] = [it for it in ms["items"] if it.get("id") not in set(mod.get("remove_ids", []))]  # 交接處兩邊都做了的（門板）
+        cut = Polygon(mod.get("exclude", []))
+        if not cut.is_empty:
+            ms["region"] = [list(c) for c in Polygon(ms["region"]).difference(cut).exterior.coords[:-1]]
+            ms["items"] = [it for it in ms["items"] if not cut.contains(Point(it["u"], it["v"]))]
+            ms["doors"] = [d for d in ms.get("doors", []) if not cut.contains(Point(d["u"], d["v"]))]
         region = Polygon(ms["region"])
         for t, d in ms["types"].items():
             out["types"][f"{name}/{t}"] = {k: v for k, v in d.items() if k != "label"}  # label 是 fit.json 給檢視器的，不是家具參數
@@ -192,8 +200,11 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
         out["floor_zones"].append(zone(dict(whole, **({"srgb": floor_c["srgb"], "from": floor_c.get("from", "")} if floor_c else
                                                          {"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor"))
         if "walls" in ms:
-            out.setdefault("wall_outlines", []).append({"name": name, "region": [tf(c) for c in ms["region"]], "poly": [tf(c) for c in ms["walls"]],
-                                                        "holes": [[tf(c) for c in h] for h in ms.get("wall_holes", [])]})
+            walls = Polygon(ms["walls"]).buffer(0).difference(cut)
+            holes = [h for h in ms.get("wall_holes", []) if not cut.contains(Polygon(h))]
+            for g in getattr(walls, "geoms", [walls]):  # 挖掉 exclude 可能切成好幾塊
+                out.setdefault("wall_outlines", []).append({"name": name, "region": [tf(c) for c in ms["region"]], "poly": [tf(c) for c in g.exterior.coords[:-1]],
+                                                            "holes": [[tf(c) for c in h] for h in holes]})
         for k, c in ms.get("colors", {}).items():
             if k not in ("wall", "floor") and not k.startswith("ceiling"):  # 天花板是整個場景一起的，模組的不往上帶
                 out["colors"].setdefault(k, c)
@@ -391,10 +402,11 @@ SCAN_COLOR_M = 0.04  # 遊戲版表面這麼近的掃描三角形，取它的顏
 
 
 def scan_color_lookup(scan: trimesh.Trimesh):
-    """掃描網格（貼圖）→ (三角形中心的 KD 樹, 每個三角形的 sRGB 顏色 0–1)。"""
+    """掃描網格（貼圖，或合併場景快速融合的頂點色）→ (三角形中心的 KD 樹, 每個三角形的 sRGB 顏色 0–1)。"""
     from scipy.spatial import cKDTree
 
-    vc = np.asarray(scan.visual.to_color().vertex_colors, float)[:, :3] / 255
+    vis = scan.visual.to_color() if hasattr(scan.visual, "to_color") else scan.visual
+    vc = np.asarray(vis.vertex_colors, float)[:, :3] / 255
     return cKDTree(scan.triangles_center), vc[scan.faces].mean(1)
 
 
@@ -577,7 +589,10 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
     ok = density > np.percentile(density, 60)
     g = g[ok]
     free = np.asarray(spec["floor_patch"], float) if "floor_patch" in spec else g[np.argmax(np.min(np.linalg.norm(g[:, None] - occupied[None], axis=2), 1))]
-    mats["floor"] = patch("floor", to_world(free, L.yaw_deg), L.floor_y, 0.8, 0.8) or Mat((0.7, 0.68, 0.64))
+    floor_c = spec.get("colors", {}).get("floor")  # 指定顏色優先（同合併場景）：反光、偏色的地板截不到好照片
+    if floor_c:
+        progress(f"材質 floor：清單指定 {floor_c['srgb']}（{floor_c.get('from', '')}）")
+    mats["floor"] = (Mat(tuple(srgb_to_linear(floor_c["srgb"]))) if floor_c else patch("floor", to_world(free, L.yaw_deg), L.floor_y, 0.8, 0.8)) or Mat((0.7, 0.68, 0.64))
     tables = [it for it in spec["items"] if spec["types"][it["type"]]["kind"] == "DiningTable"]  # 木紋從第一張餐桌的桌面截（合併場景的類型名有模組前綴）
     th = spec["types"][tables[0]["type"]].get("height", 0.74) if tables else 0.0
     mats["wood"] = (patch("wood", item_world(L, tables[0])[:2], L.floor_y + th, 0.5, 0.5) if tables else None) or Mat((0.72, 0.56, 0.38))
