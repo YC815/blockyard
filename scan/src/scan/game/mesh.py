@@ -9,6 +9,8 @@ import numpy as np
 import trimesh
 from PIL import Image
 
+from scan.game.layout import to_room
+
 
 @dataclass
 class Mat:
@@ -19,6 +21,7 @@ class Mat:
     metallic: float = 0.0
     emissive: tuple[float, float, float] = (0.0, 0.0, 0.0)  # 燈罩發光
     alpha: float = 1.0  # <1：半透明（玻璃）
+    uv_yaw: float | None = None  # 平鋪貼圖的方向跟房間座標走（房間偏航角，度）：木地板要順著牆，不是順著世界座標
     uv_frame: tuple | None = None  # (左下角, 往右, 往上, 寬, 高)（世界）：整張貼圖剛好貼滿這個長方形（照片方塊的正面），不平鋪
 
     def pbr(self):
@@ -43,7 +46,7 @@ class Parts:
         for name, ms in self.meshes.items():
             m = trimesh.util.concatenate(ms)
             mat = mats[name]
-            uv = frame_uv(m, *mat.uv_frame) if mat.uv_frame else box_uv(m, mat.tile)
+            uv = frame_uv(m, *mat.uv_frame) if mat.uv_frame else box_uv(m, mat.tile, mat.uv_yaw)
             m.visual = trimesh.visual.TextureVisuals(uv=uv, material=mat.pbr())
             sc.add_geometry(m, geom_name=name, node_name=name)
         return sc
@@ -52,7 +55,7 @@ class Parts:
         return trimesh.util.concatenate([m for ms in self.meshes.values() for m in ms])
 
 
-def box_uv(m: trimesh.Trimesh, tile: float) -> np.ndarray:
+def box_uv(m: trimesh.Trimesh, tile: float, yaw: float | None = None) -> np.ndarray:
     """每個頂點依所在面的法向量選投影平面（Y 上：XZ；X 向：ZY；Z 向：XY），UV＝世界座標 ÷ tile。
     面之間共用頂點時會互相干擾，所以先把頂點拆開（每個面自己三個頂點）。"""
     m.unmerge_vertices()
@@ -62,6 +65,8 @@ def box_uv(m: trimesh.Trimesh, tile: float) -> np.ndarray:
     uv = np.where(ax[:, None] == 1, v[:, [0, 2]], np.where(ax[:, None] == 0, v[:, [2, 1]], v[:, [0, 1]]))
     out = np.zeros((len(m.vertices), 2))
     out[m.faces.reshape(-1)] = uv / tile
+    if yaw is not None:
+        out = to_room(out, yaw)
     return out
 
 

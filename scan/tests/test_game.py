@@ -423,3 +423,191 @@ def test_tea_niche_decor_sits_on_niche_board():
         assert hi[1] < 1.375 + 0.5 and hi[0] - lo[0] < 0.5 and lo[2] > -0.15, c.__name__  # 塞得進壁龕（寬 1.03、深 0.37、拱頂 2.05）
     wrap = T.TeaRoomBouquet().parts()[0][1]
     assert wrap.bounds[1][1] - wrap.bounds[0][1] == pytest.approx(0.30)  # 包裝紙直立（圓錐沒躺平）
+
+
+DRAWING = {"version": 1, "scene": "S", "yaw_deg": 12.0, "room": [[0, 0], [6, 0], [6, 4], [0, 4]],
+           "partitions": [{"id": "p1", "a": [3, 0], "b": [3, 2], "thickness": 0.2}],
+           "doors": [{"id": "d1", "u": 3.0, "v": 1.0, "rot": 90, "width": 0.9, "height": 2.05, "hinge": "left", "style": "glass"}],
+           "items": [{"id": f"i_{k}", "kind": k, "u": 1.0 + n * 0.5, "v": 2.0, "rot": 0} for n, k in enumerate(
+               ["table", "desk", "round_table", "chair", "sofa", "sink", "cabinet", "bookshelf", "fridge", "printer", "glass_wall", "whiteboard", "plant"])],
+           "colors": {"wall": [0.9, 0.9, 0.8]}}
+
+
+def test_drawing_to_spec_fields_and_every_kind_builds_mesh():
+    from shapely.geometry import Polygon
+
+    from scan.game.drawing import to_spec
+    from scan.game.layout import Layout
+    from scan.game.props.draw_kit import KIND_DEFAULTS
+    from scan.game.room import build_furniture
+
+    assert set(KIND_DEFAULTS) == {it["kind"] for it in DRAWING["items"]}
+    s = to_spec(DRAWING)
+    assert s["frame"]["yaw_deg"] == 12.0 and s["region"] == s["walls"] == DRAWING["room"]
+    (hole,) = s["wall_holes"]
+    assert Polygon(hole).area == pytest.approx(2 * 0.2) and s["doors"][0]["style"] == "glass"
+    assert sum(it["from"].startswith("畫佈局：每張") is False for it in s["items"]) == 13 and all(it["fixed"] and it["id"] for it in s["items"])  # 其餘是桌上小東西
+    assert s["colors"]["wall"] == {"srgb": [0.9, 0.9, 0.8], "from": "畫佈局"} and "floor" not in s["colors"]
+    L = Layout(floor_y=0.0, yaw_deg=12.0, outline=np.array([[0, 0], [6, 0], [6, 4], [0, 4]], float))
+    built = build_furniture(L, s)
+    assert len(built) == len(s["items"])
+    for it, parts in built:
+        assert parts and all(len(m.faces) > 0 for _, m in parts), it["id"]
+    sized = to_spec({**DRAWING, "items": [{"id": "r", "kind": "round_table", "u": 0, "v": 0, "width": 2.0, "height": 0.8}]})
+    assert sized["types"]["r"]["radius"] == 1.0 and sized["types"]["r"]["height"] == 0.8
+
+
+def test_merge_modules_drawing_module_has_no_segment(tmp_path, monkeypatch):
+    import scan.share
+    from scan.game.layout import Layout
+    from scan.game.room import merge_modules
+
+    monkeypatch.setattr(scan.share, "segment_to_scene", lambda *a: {})
+    (tmp_path / "d.json").write_text(json.dumps(DRAWING))
+    L = Layout(floor_y=0.0, yaw_deg=12.0, outline=np.zeros((0, 2)))
+    spec = merge_modules(tmp_path, {"modules": [{"name": "T", "drawing": "d.json"}]}, L, tmp_path)
+    it = next(i for i in spec["items"] if i["id"] == "T-i_table")
+    assert (it["u"], it["v"], it["rot"]) == pytest.approx((1.0, 2.0, 0.0), abs=1e-3) and it["type"] == "T/i_table"
+    (d,) = spec["doors"]
+    assert (d["u"], d["v"], d["rot"]) == pytest.approx((3.0, 1.0, 90.0), abs=1e-3)
+    (o,) = spec["wall_outlines"]
+    assert len(o["holes"]) == 1 and spec["wall_zones"][0]["srgb"] == [0.9, 0.9, 0.8]
+
+
+def test_glass_door_uses_glass_pane_and_black_frame():
+    from scan.game.layout import Layout
+    from scan.game.room import door_parts
+
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.array([[0, 0], [4, 0], [4, 3], [0, 3]], float))
+    door = {"u": 2.0, "v": 0.0, "rot": 0, "width": 0.9}
+    wood = door_parts(L, {"doors": [door]}, 2.6)
+    glass = door_parts(L, {"doors": [dict(door, style="glass")]}, 2.6)
+    assert not any(mat == "glass" for mat, _ in wood) and any(mat == "door_wood" for mat, _ in wood)
+    assert not any(mat == "door_wood" for mat, _ in glass)
+    (pane,) = [m for mat, m in glass if mat == "glass"]
+    assert sum(mat == "black_metal" for mat, _ in glass) >= 5  # 四邊框＋門把
+    assert pane.bounds[0][2] > -0.01 and pane.bounds[1][2] - pane.bounds[0][2] > 0.6  # 一樣倒進房間
+
+
+def test_attach_transform_keeps_room_offset():
+    from scan.game.layout import to_room, to_world
+    from scan.game.room import attach_transform
+
+    T = attach_transform(1.625, 56.125, 29.41, 2.37, -0.16)
+    x, z = to_world(np.array([-7.49, 3.85]), 1.625)
+    p = T @ [x, 1.0, z, 1.0]
+    assert np.allclose(to_room(p[[0, 2]][None], 56.125)[0], [21.92, 6.22], atol=1e-6)
+    assert p[1] == pytest.approx(0.84)
+    assert np.allclose(T[:3, :3].T @ T[:3, :3], np.eye(3), atol=1e-9)  # 只轉不縮放
+
+
+def test_every_chair_gets_a_computer_on_its_table():
+    from scan.game.drawing import to_spec
+
+    d = {"room": [[0, 0], [6, 0], [6, 6], [0, 6]], "yaw_deg": 0.0, "items": [
+        {"id": "t", "kind": "table", "u": 3.0, "v": 3.0, "rot": 0, "width": 3.0, "depth": 0.7},
+        {"id": "c1", "kind": "chair", "u": 2.0, "v": 3.8, "rot": 180},
+        {"id": "c2", "kind": "chair", "u": 4.0, "v": 2.2, "rot": 0},
+        {"id": "far", "kind": "chair", "u": 0.5, "v": 0.5, "rot": 0}]}
+    s = to_spec(d)
+    pcs = [i for i in s["items"] if s["types"][i["type"]]["kind"] == "DrawComputer"]
+    assert len(pcs) == 2  # 離桌子太遠的椅子不配
+    p1 = min(pcs, key=lambda i: i["u"])
+    assert p1["u"] == pytest.approx(2.0) and p1["v"] == pytest.approx(3.084) and p1["rot"] == 0  # 在椅子那一側、螢幕朝 +v
+    p2 = max(pcs, key=lambda i: i["u"])
+    assert p2["v"] == pytest.approx(2.916) and p2["rot"] == 180
+    assert all(s["types"][i["type"]]["y0"] == 0.74 for i in pcs)
+
+
+def test_no_wall_only_skips_segments_fully_inside():
+    from scan.game.layout import Layout
+    from scan.game.room import no_wall
+
+    L = Layout(floor_y=0.0, yaw_deg=0.0, outline=np.zeros((3, 2)))
+    spec = {"no_walls": [[0, 0, 2, 1]]}
+    assert no_wall(L, spec, np.array([0.5, 0.5]), np.array([1.5, 0.5]))
+    assert not no_wall(L, spec, np.array([0.5, 0.5]), np.array([2.5, 0.5]))
+    assert not no_wall(L, {}, np.array([0.5, 0.5]), np.array([1.5, 0.5]))
+
+
+def test_place_matrix_moves_points_onto_target():
+    from scan.game.layout import to_room, to_world
+    from scan.game.room import place_matrix
+
+    yaw = 56.125
+    a, b, c, d = [0.0, 1.0], [20.0, 0.0], [-1.0, 3.0], [-1.0 + math.hypot(20, 1), 3.0]
+    M = place_matrix({"from": [a, b], "to": [c, d]}, yaw)
+    for p, q in ((a, c), (b, d)):
+        x, z = to_world(np.array(p), yaw)
+        r = M @ [x, 0.0, z, 1.0]
+        assert to_room(np.array([r[0], r[2]]), yaw) == pytest.approx(q, abs=1e-3)
+
+
+def test_draw_planks_tiles_and_keeps_color():
+    from scan.game.materials import draw_planks
+
+    img = draw_planks((0.6, 0.5, 0.4), px=512)
+    assert np.allclose(img.reshape(-1, 3).mean(0) / 255, (0.4, 0.5, 0.6), atol=0.03)  # BGR
+    assert img.std() > 3  # 不是純色
+
+
+def test_box_uv_follows_room_yaw():
+    from scan.game.mesh import box_uv
+
+    floor = trimesh.Trimesh(vertices=[[0, 0, 0], [1, 0, 0], [0, 0, 1]], faces=[[0, 2, 1]], process=False)
+    assert not np.allclose(box_uv(floor, 1.0, 30.0), box_uv(floor, 1.0))
+
+
+def test_office_chair_has_casters_and_fits_footprint():
+    from scan.game.props.draw_kit import DrawOfficeChair
+
+    parts = DrawOfficeChair().parts()
+    lo, hi = np.min([m.bounds[0] for _, m in parts], 0), np.max([m.bounds[1] for _, m in parts], 0)
+    assert lo[1] == pytest.approx(0.0, abs=1e-6) and hi[1] <= 1.02  # 腳輪著地、椅背不超過 back_h 太多
+    assert max(abs(lo[0]), hi[0], abs(lo[2]), hi[2]) <= 0.33  # 腳架、扶手、椅背都在 0.62 見方裡
+    assert sum(1 for n, _ in parts if n == "dk_chair") >= 12  # 五星腳＋五個輪子＋氣壓桿…
+
+
+def test_computer_riser_lifts_monitor_and_keeps_keyboard_on_desk():
+    from scan.game.props.draw_kit import DrawComputer
+
+    flat = {id(m): n for n, m in DrawComputer().parts()}
+    top = lambda parts, mat: max(m.bounds[1][1] for n, m in parts if n == mat)
+    base, up = DrawComputer().parts(), DrawComputer(riser=0.1).parts()
+    assert top(up, "dk_screen") == pytest.approx(top(base, "dk_screen") + 0.1)
+    kb = [m for n, m in up if n == "dk_gray" and m.bounds[1][1] < 0.8 and m.bounds[1][2] > 0.1]  # 鍵盤（前側）還在桌面上
+    assert kb and min(m.bounds[0][1] for m in kb) == pytest.approx(0.74)
+    assert len(up) == len(base) + 3 and flat
+
+
+def test_drawing_window_cuts_wall_segment_and_fills_sill_and_lintel():
+    from scan.game.drawing import insert_vertices, to_spec
+    from scan.game.props.draw_kit import DrawWindow
+
+    d = {"room": [[0, 0], [6, 0], [6, 4], [0, 4]], "yaw_deg": 0.0, "items": [],
+         "windows": [{"id": "w", "a": [6, 1.0], "b": [6, 2.6], "sill": 0.9, "top": 2.0}]}
+    s = to_spec(d)
+    assert [6.0, 1.0] in s["walls"] and [6.0, 2.6] in s["walls"] and s["region"] == d["room"]  # 牆線多兩個頂點、形狀不變
+    assert s["walls"].index([6.0, 1.0]) + 1 == s["walls"].index([6.0, 2.6])
+    (box_,) = s["no_walls"]
+    assert box_[0] < 6 < box_[2] and box_[1] < 1.0 and box_[3] > 2.6 and box_[1] > 0 and box_[3] < 4  # 只框住窗洞那一段
+    (w,) = [i for i in s["items"] if i["id"] == "w"]
+    assert (w["u"], w["v"], w["rot"]) == pytest.approx((6.0, 1.8, 90.0)) and s["types"]["w"]["width"] == pytest.approx(1.6)  # +z 朝房間裡（-u）
+    assert "alpha" in s["colors"]["dk_glass"] and "dk_wall" in s["colors"]
+    assert insert_vertices([[0, 0], [2, 0], [2, 2]], [np.array([1.0, 0.0]), np.array([2.0, 0.0])]) == [[0, 0], [1.0, 0.0], [2, 0], [2, 2]]  # 已是頂點不重複插
+    parts = DrawWindow(width=1.6, sill=0.9, top=2.0).parts()
+    walls = [m for n, m in parts if n == "dk_wall"]
+    assert min(m.bounds[0][1] for m in walls) == 0 and max(m.bounds[0][1] for m in walls) == pytest.approx(2.0)  # 窗台下實心、窗楣從窗頂起
+    assert all(m.bounds[1][2] <= 1e-9 for m in walls)  # 牆厚往 -z（牆外）吃，不凸進房間
+
+
+def test_drawing_chairs_use_office_chair_and_every_third_seat_has_no_riser():
+    from scan.game.drawing import to_spec
+
+    d = {"room": [[0, 0], [6, 0], [6, 6], [0, 6]], "yaw_deg": 0.0, "items": [
+        {"id": "t", "kind": "table", "u": 3.0, "v": 3.0, "rot": 0, "width": 4.0}] + [
+        {"id": f"c{k}", "kind": "chair", "u": 1.5 + k * 0.9, "v": 3.9, "rot": 180, "width": 0.62, "depth": 0.62, "height": 1.0} for k in range(4)]}
+    s = to_spec(d)
+    assert s["types"]["c0"]["kind"] == "DrawOfficeChair" and s["types"]["c0"]["back_h"] == 1.0
+    risers = [s["types"][i["type"]]["riser"] for i in s["items"] if s["types"][i["type"]]["kind"] == "DrawComputer"]
+    assert len(risers) == 4 and 0.0 in risers and any(r > 0 for r in risers)  # 有些有、有些沒有

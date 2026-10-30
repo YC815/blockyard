@@ -93,7 +93,7 @@ scan/.venv/bin/python $T/compare.py <段資料夾> <SP>/模型 out.jpg [幀號,�
   2. 補椅子。
   3. 排整齊。
   4. 截照片貼片。
-- 對照圖每列是：照片｜掃描｜遊戲版。看完傳給使用者。
+- 對照圖每列是：照片｜遊戲版（網頁畫法，兩幀約 13 秒）；要掃描欄加 `--scan`（Blender，慢）。看完傳給使用者。
 
 ### 4. 合併場景
 
@@ -184,7 +184,11 @@ scan/.venv/bin/scan game tour <遊戲版資料夾> [--plan-only]   # 輸出 <遊
 | `walls` / `wall_holes`（多半寫在 `parts/walls.json`） | 手寫牆線（牆內側多邊形）、房間裡的實心柱。蓋過自動格局；合併時只換掉該模組 region 裡的 |
 | `doors` | 開著的門：地板接通、門楣、90° 門板。`width`、`height`、`hinge` |
 | `colors.<材質>` | `srgb`（0–1，照片在正常光線下的顏色）、`alpha`；`wall`、`floor` 是整個模組的牆色、地板色 |
-| `wall_zones` / `floor_zones` | 分區：`poly` 或 `u_min…`，加 `srgb` 或 `patch`（從照片截） |
+| `wall_zones` / `floor_zones` | 分區：`poly` 或 `u_min…`，加 `srgb` 或 `patch`（從照片截）；地板分區可加 `draw`（`{"kind":"wood"}` 程式畫木地板，順 u 方向；`{"kind":"speckle"}` 地毯），平均色＝`srgb` |
+| `floor_draw` | 模組整體的地板用程式畫（寫法同 `draw`）。**地板不可純色**：`floorpatch.py` 截不到（鏡頭很少朝下）就用這個 |
+| 模組 `place` | 合併清單裡的模組擺正：`{"from":[[u,v],[u,v]],"to":[[u,v],[u,v]]}` 兩點對兩點；追蹤漂移歪掉時用，物件自動 fixed，compare 的鏡頭也跟著搬 |
+| PhotoBox `min_front` | 斜拍可接受的正對度（預設 0.3；<0.3 改看平面中心的視線） |
+| door `style: "frosted"` | 霧面玻璃門 |
 | `ceiling_zones` | 指定區域的天花板高 `h`（自動量把挑高量成降板時用） |
 | `remove_ids` / `override_types` | 片段拿掉主清單的佔位、整個換掉某類型的造型 |
 | PhotoBox item | `width`、`height`、`depth`、`y0`：從錄影挑最正對的照片貼正面 |
@@ -197,6 +201,7 @@ scan/.venv/bin/scan game tour <遊戲版資料夾> [--plan-only]   # 輸出 <遊
 | 牆鋸齒、斜角、家具半截在牆外 | 自動格局量歪 | 同上 |
 | 吊燈、線捲消失 | 被擬合當成掃描裡沒有而刪掉 | 類別加 `no_fit = True`，或 item 加 `fixed` |
 | 合併後家具變兩份 | 模組的 instances.fit.json 還帶著 includes（2026-10-20 以前建的），片段被合了兩次 | 重建那個模組，新的 fit.json 不帶 includes |
+| 合併場景地板全是純色 | 模組 `patch` 用合併後的座標與相機找不到照片，靜靜退回顏色；看 `模型/textures` 有沒有對應檔 | 改 `floor_draw`／`draw` |
 | 地板偏藍、斑駁 | 取樣點有反光，或合併時拿到別段的照片 | `floorpatch.py` 換點，或改用 `colors.floor` |
 | 門在牆前面浮著、或埋進牆 | 門的 u、v 不在牆線上 | 牆線 agent 回報的實測位置 |
 | 吊著的東西被天花板藏起來 | 挑高被量成降板 | `ceiling_zones` |
@@ -216,6 +221,6 @@ scan/.venv/bin/scan game tour <遊戲版資料夾> [--plan-only]   # 輸出 <遊
 | `propview.py <段> <layout.pkl> 片段.json out.jpg 幀,…` | 只建一個片段，跟照片、掃描並排 |
 | `walltool.py <SP> out.png [u0,v0,u1,v1] [px/m]` | 牆線、門、region 畫在規劃圖上 |
 | `floorpatch.py <段> <layout.pkl> out.jpg u,v …` | 試地板照片取樣點 |
-| `compare.py <段或場景> <遊戲版模型> out.jpg [幀,…] [--seg 段名]` | 照片｜掃描｜遊戲版 |
+| `compare.py <段或場景> <遊戲版模型> out.jpg [幀,…] [--seg 段名] [--scan]` | 照片｜遊戲版（`--scan` 加掃描欄） |
 | `fpview.py <場景> <清單> out.png [x0,z0,x1,z1]` | 合併場景的格局與各模組牆線（世界座標） |
 | `notes.py <SP> [--all]`／`shot`／`reply`／`fixed <編號> …` | 使用者插旗的回報：列出（模組座標、家具在哪個檔）、從插旗視角重拍、回覆 |

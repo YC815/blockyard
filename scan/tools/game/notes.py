@@ -59,12 +59,17 @@ def modules(sp: Path, proj: Path) -> list[dict]:
         fit = json.loads((sp / "instances.fit.json").read_text())
         return [{"name": sp.name, "spec": sp / "instances.json", "dir": sp, "region": spec.get("region"), "yaw": fit["frame"]["yaw_deg"],
                  "inv": np.eye(4), "prefix": "", "segment": spec.get("segment")}]
+    from scan.game.room import module_places
     from scan.share import segment_to_scene
 
     source = json.loads((sp / "模型" / "scene.json").read_text())["source"]  # 場景/<名>
     mats = segment_to_scene(proj / source, proj / "段")
+    fit = json.loads((sp / "instances.fit.json").read_text())
+    mats = {k: module_places(spec, fit["frame"]["yaw_deg"]).get(k, np.eye(4)) @ M for k, M in mats.items()}
     out = []
     for m in spec["modules"]:
+        if "drawing" in m:  # 網頁畫的佈局：沒有段
+            continue
         p = (sp / m["spec"]).resolve()
         if p.name == "instances.fit.json":
             p = p.with_name("instances.json")

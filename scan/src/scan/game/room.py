@@ -16,7 +16,7 @@ import trimesh
 
 from scan.game import furniture as F
 from scan.game.layout import Layout, measure, to_room, to_world
-from scan.game.materials import median_color, plane_patch, shrinking_patch, srgb_to_linear, tileable
+from scan.game.materials import draw_planks, draw_speckle, median_color, plane_patch, shrinking_patch, srgb_to_linear, tileable
 from scan.game.mesh import Mat, Parts, box, finish_glb, slab_geom, wall, wall_segments
 
 KINDS = {"DiningTable": F.DiningTable, "ShellChair": F.ShellChair, "BarTable": F.BarTable, "Carrel": F.Carrel, "BarStool": F.BarStool,
@@ -84,12 +84,28 @@ def load_spec(path: Path) -> dict:
     return spec
 
 
-def scene_frames(scene_dir: Path, step: int = 3):
-    """合併場景：每段的 world_frames 再套「段 → 場景」的轉換。"""
+def place_matrix(place: dict, yaw_deg: float) -> np.ndarray:
+    """模組的 "place"：{"from": [a, b], "to": [c, d]}，場景房間座標的兩點搬到另外兩點（a→c，方向 ab→cd）。回傳場景 glTF 座標的 4×4 剛體。
+    掃描追蹤漂移讓模組歪掉時用：照片取景用同一個矩陣，貼片不會偏。"""
+    (a, b), (c, d) = [[to_world(np.asarray(p, float), yaw_deg) for p in place[k]] for k in ("from", "to")]
+    t = np.arctan2(*(d - c)[::-1]) - np.arctan2(*(b - a)[::-1])
+    R = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    M = np.eye(4)
+    M[np.ix_([0, 2], [0, 2])] = R
+    M[[0, 2], 3] = c - R @ a
+    return M
+
+
+def module_places(spec: dict, yaw_deg: float) -> dict[str, np.ndarray]:
+    return {m["segment"]: place_matrix(m["place"], yaw_deg) for m in spec.get("modules", []) if "place" in m}
+
+
+def scene_frames(scene_dir: Path, step: int = 3, places: dict | None = None):
+    """合併場景：每段的 world_frames 再套「段 → 場景」的轉換（places：模組 place 的修正）。"""
     from scan.share import segment_to_scene
 
     seg_root = scene_dir.parent.parent / "段"
-    return [(s, row, M @ T) for name, M in segment_to_scene(scene_dir, seg_root).items() for s, row, T in world_frames(seg_root / name, step)]
+    return [(s, row, (places or {}).get(name, np.eye(4)) @ M @ T) for name, M in segment_to_scene(scene_dir, seg_root).items() for s, row, T in world_frames(seg_root / name, step)]
 
 
 DOOR_H = 2.05
@@ -127,7 +143,15 @@ def door_parts(L: Layout, spec: dict, top_y: float) -> list:
         side = 1.0 if d.get("hinge", "right") == "right" else -1.0
         hinge = c + a * side * (w / 2 - 0.03)
         leaf = hinge + n * (lw / 2)
-        out.append(("door_wood", box([leaf[0], L.floor_y + h / 2, leaf[1]], [0.04, h - 0.01, lw - 0.06], yaw)))
+        if d.get("style") in ("glass", "frosted"):  # 玻璃門：玻璃板＋四邊黑框
+            lh, thick = h - 0.01, 0.04
+            out.append((d["style"], box([leaf[0], L.floor_y + h / 2, leaf[1]], [0.015, lh - 0.1, lw - 0.16], yaw)))
+            for dz, dy, sz, sy in (  # (沿門板偏移, 離地, 沿門板長, 高)
+                (0.0, lh - 0.025, lw - 0.06, 0.05), (0.0, 0.025, lw - 0.06, 0.05), (-(lw - 0.06) / 2 + 0.04, lh / 2, 0.08, lh), ((lw - 0.06) / 2 - 0.04, lh / 2, 0.08, lh)):
+                fc = hinge + n * (lw / 2 + dz)  # 框沿著門板（本地 n 方向）排
+                out.append(("black_metal", box([fc[0], L.floor_y + dy, fc[1]], [thick, sy, sz], yaw)))
+        else:
+            out.append(("door_wood", box([leaf[0], L.floor_y + h / 2, leaf[1]], [0.04, h - 0.01, lw - 0.06], yaw)))
         grip = hinge + n * (lw - 0.12)  # 門把：橫穿門板的短棒，在離鉸鏈遠的那一端
         out.append(("black_metal", box([grip[0], L.floor_y + 1.0, grip[1]], [0.14, 0.03, 0.03], yaw)))
     return out
@@ -138,21 +162,31 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
     spec["modules"]：[{"name", "segment"（段資料夾名）, "spec"（清單路徑，相對於場景清單）}]。模組清單要有 frame（yaw_deg）與 region（房間座標多邊形：
     這個空間的範圍）；模組的牆色（colors.wall）、地板色（colors.floor，沒有就用取樣點 floor_patch）、分區只套在 region 裡。類型、id 前面加模組名，不會撞名。
     模組可以帶 exclude（模組房間座標多邊形，或多邊形的清單）：這塊交給別的模組（例如走廊順便掃到的一角，那間教室另外掃了），region、牆線挖掉，裡面的物件、門拿掉；
-    remove_ids：再點名拿掉模組的物件（交接處兩邊都做了的門板）。"""
+    remove_ids：再點名拿掉模組的物件（交接處兩邊都做了的門板）。
+    模組帶 "place"（見 place_matrix）＝擺正：物件一律 fixed，掃描已經不在那裡，不能再擬合。
+    模組帶 "drawing"（drawing.json，路徑相對於場景清單）＝網頁畫的佈局，經 drawing.to_spec 轉成模組清單；沒有 "segment"，座標已經是場景的房間座標（M＝單位矩陣）。"""
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
 
     from scan.share import segment_to_scene
 
     mats = segment_to_scene(scene_dir, scene_dir.parent.parent / "段")
+    places = module_places(spec, L.yaw_deg)
+    mats = {k: places.get(k, np.eye(4)) @ m for k, m in mats.items()}
     out = {k: v for k, v in spec.items() if k != "modules"}
     out.setdefault("types", {})
     for key in ("items", "wall_zones", "floor_zones", "ceiling_zones", "not_seats"):
         out[key] = list(spec.get(key, []))
     out["colors"] = dict(spec.get("colors", {}))
     for mod in spec["modules"]:
-        ms = load_spec(base / mod["spec"])
-        M, yaw0, name = mats[mod["segment"]], ms["frame"]["yaw_deg"], mod["name"]
+        if "drawing" in mod:  # 網頁畫的佈局（沒有掃描、沒有段）：房間座標已經是場景的，不用搬
+            from scan.game.drawing import to_spec
+
+            ms = to_spec(json.loads((base / mod["drawing"]).read_text()))
+            ms.setdefault("floor_draw", {"kind": "wood"})  # 手畫的房間沒有照片可截
+        else:
+            ms = load_spec(base / mod["spec"])
+        M, yaw0, name = mats[mod["segment"]] if "segment" in mod else np.eye(4), ms["frame"]["yaw_deg"], mod["name"]
         turn = np.degrees(np.arctan2(M[0, 2], M[0, 0]))  # 段 → 場景繞 Y 轉幾度（place 的 yaw 慣例）
 
         def tf(uv, yaw0=yaw0, M=M):
@@ -177,10 +211,15 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
             it["u"], it["v"] = tf([it["u"], it["v"]])
             if "id" in it:
                 it["id"] = f"{name}-{it['id']}"
+            if "place" in mod:
+                it["fixed"] = True
             if "fit" in it:  # 模組建置時已經擬合驗證過在場：合併的對齊有幾公分誤差，不再拿來判斷要不要刪
                 it.pop("sure", None)
             out["items"].append(it)
         out["not_seats"] += [dict(n, **dict(zip("uv", tf([n["u"], n["v"]])))) for n in ms.get("not_seats", [])]
+        for u0, v0, u1, v1 in ms.get("no_walls", []):  # 轉過以後長方形可能不再貼軸：取外包，no_walls 本來就要框得很窄
+            (a, b), (c, d) = tf([u0, v0]), tf([u1, v1])
+            out.setdefault("no_walls", []).append([min(a, c), min(b, d), max(a, c), max(b, d)])
         for d in ms.get("doors", []):
             out.setdefault("doors", []).append(dict(d, **dict(zip("uv", tf([d["u"], d["v"]]))), rot=round(float(d["rot"] + yaw0 - turn - L.yaw_deg), 2)))
 
@@ -207,7 +246,7 @@ def merge_modules(scene_dir: Path, spec: dict, L: Layout, base: Path) -> dict:
         out["wall_zones"] += zone(dict(whole, **({"srgb": wall_c["srgb"], "from": wall_c.get("from", "")} if wall_c else {})), f"{name}/wall")
         floor_c = ms.get("colors", {}).get("floor")  # 指定顏色優先：照片截的地板在合併場景裡常被別段的反光、偏色拉走；兩個都有就是照片紋理校成這個顏色
         out["floor_zones"] += zone(dict(whole, **({"srgb": floor_c["srgb"], "from": floor_c.get("from", "")} if floor_c else {}),
-                                        **({"patch": ms["floor_patch"]} if "floor_patch" in ms else {})), f"{name}/floor")
+                                        **({"patch": ms["floor_patch"]} if "floor_patch" in ms else {}), **({"draw": ms["floor_draw"]} if "floor_draw" in ms else {})), f"{name}/floor")
         if "walls" in ms:
             walls = Polygon(ms["walls"]).buffer(0).difference(cut)
             holes = [h for h in ms.get("wall_holes", []) if not cut.contains(Polygon(h))]
@@ -563,7 +602,7 @@ def photo_box_mats(L: Layout, spec: dict, frames, tex_dir: Path, lookup=None, pr
         ppm = min(300, 1200 / max(pb.width, pb.height))
         near = frames if pb.pick is None else [f for f in frames if abs(f[1].idx - pb.pick) <= 6]  # 指定幀：牆後空間的背板要挑沒人、沒反光的那張
         img, score = plane_patch(near, c, e1, e2, pb.width, px=max(8, int(pb.width * ppm)), size_v=pb.height, px_v=max(8, int(pb.height * ppm)),
-                                 max_dist=max(2.6, 1.3 * max(pb.width, pb.height) + 0.8) if pb.pick is None else 8.0, tol=pb.tol)
+                                 max_dist=max(2.6, 1.3 * max(pb.width, pb.height) + 0.8) if pb.pick is None else 8.0, tol=pb.tol, min_front=pb.min_front)
         if img is None:
             col = scan_color([m for _, m in parts_], lookup) if lookup is not None else None
             col = np.asarray(it.get("srgb", col if col is not None else (0.6, 0.6, 0.6)))
@@ -590,6 +629,7 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
     tex_dir.mkdir(parents=True, exist_ok=True)
     mats = {"black_metal": Mat((0.02, 0.02, 0.02), roughness=0.45, metallic=0.7), "gold": Mat((0.75, 0.55, 0.2), roughness=0.3, metallic=1.0),
             "glass": Mat((0.75, 0.85, 0.85), roughness=0.05, alpha=0.18),
+            "frosted": Mat((0.9, 0.92, 0.92), roughness=0.4, alpha=0.8),
             "lamp_glow": Mat((1.0, 1.0, 1.0), emissive=(1.0, 0.95, 0.85))}
 
     def patch(name, center_xz, y, size, tile, srgb=None):
@@ -630,10 +670,24 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
     th = spec["types"][tables[0]["type"]].get("height", 0.74) if tables else 0.0
     mats["wood"] = (patch("wood", item_world(L, tables[0])[:2], L.floor_y + th, 0.5, 0.5) if tables else None) or Mat((0.72, 0.56, 0.38))
 
-    # 分區：清單指定從照片截一塊（patch）或指定顏色（srgb）；都沒有就跟一般地板／牆一樣
+    def drawn(name, z):
+        """分區 draw：照片截不到地板時用程式畫，wood 木地板（寬 width、長 length，順 u 方向）、speckle 地毯。"""
+        d, srgb = z["draw"], z.get("srgb", (0.7, 0.68, 0.64))
+        tile = 1.6 if d["kind"] == "speckle" else 4.8
+        seed = sum(name.encode())  # 分區各畫各的，重建結果不變
+        img = draw_speckle(srgb, seed=seed) if d["kind"] == "speckle" else draw_planks(srgb, d.get("width", 0.15), d.get("length", 1.5), seed=seed)
+        pth = tex_dir / f"{name.replace('/', '_')}.jpg"
+        cv2.imwrite(str(pth), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
+        progress(f"材質 {name}：程式畫 {d['kind']}，平均色 {srgb}")
+        return Mat((1.0, 1.0, 1.0), texture=pth, tile=tile, uv_yaw=L.yaw_deg)
+
+    # 分區：清單指定從照片截一塊（patch）、程式畫（draw）或指定顏色（srgb）；都沒有就跟一般地板／牆一樣
     for kind, zones in (("floor", spec.get("floor_zones", [])), ("wall", spec.get("wall_zones", []))):
         for z in zones:
             name = z["name"]
+            if "draw" in z:
+                mats[name] = drawn(name, z)
+                continue
             if "patch" in z:
                 size = z.get("size", 0.8)
                 if kind == "floor":
@@ -679,6 +733,59 @@ def make_materials(L: Layout, spec: dict, frames, tex_dir: Path, floor_pts, floo
     return mats
 
 
+def no_wall(L: Layout, spec: dict, a, b) -> bool:
+    """牆段兩端都在 spec["no_walls"]（房間座標的 [u0, v0, u1, v1] 清單）裡：不長牆。門洞接到整組搬進來的舊模型時，尾端不要封死。"""
+    p, q = to_room(np.array([a, b]), L.yaw_deg)
+    return any(min(p[0], q[0]) > u0 and max(p[0], q[0]) < u1 and min(p[1], q[1]) > v0 and max(p[1], q[1]) < v1 for u0, v0, u1, v1 in spec.get("no_walls", []))
+
+
+def attach_transform(yaw_from: float, yaw_to: float, du: float, dv: float, dy: float) -> np.ndarray:
+    """舊遊戲版世界 → 這個場景世界的 4×4：舊房間座標＋(du, dv)＝這個場景的房間座標，高度差 dy。"""
+
+    def g(p):
+        x, z = to_world(to_room(np.array([p[0], p[2]]), yaw_from) + [du, dv], yaw_to)
+        return np.array([x, p[1] + dy, z])
+
+    T = np.eye(4)
+    T[:3, 3] = g(np.zeros(3))
+    for i in range(3):
+        T[:3, i] = g(np.eye(3)[i]) - T[:3, 3]
+    return T
+
+
+def attach_models(L: Layout, spec: dict, base: Path, sc: trimesh.Scene) -> tuple[list, list]:
+    """spec["attach"]：[{"game"（遊戲版資料夾，相對於清單）, "du", "dv", "carve"}]。原始錄影已經不在、不能重建的遊戲版，把建好的模型整組搬進 sc（材質、貼圖照舊）。
+    carve：舊房間座標的 [u0, v0, u1, v1] 清單，整面落在框裡的直立面拿掉（舊模型的門洞當時外面沒東西，兩頭是封死的）。回傳 (碰撞網格, 燈)。"""
+
+    def carved(m, frame, boxes):
+        uv, y = to_room(m.vertices[:, [0, 2]], frame["yaw_deg"])[m.faces], m.vertices[m.faces][:, :, 1] - frame["floor_y"]
+        drop = np.zeros(len(m.faces), bool)
+        for u0, v0, u1, v1 in boxes:
+            drop |= (uv[:, :, 0].min(1) > u0) & (uv[:, :, 0].max(1) < u1) & (uv[:, :, 1].min(1) > v0) & (uv[:, :, 1].max(1) < v1) & (y.max(1) > 0.05) & (y.min(1) < 2.0)
+        m.update_faces(~drop)
+        return m
+
+    cols, lights = [], []
+    for a in spec.get("attach", []):
+        game = base / a["game"]
+        frame = json.loads((game / "instances.fit.json").read_text())["frame"]
+        T = attach_transform(frame["yaw_deg"], L.yaw_deg, a["du"], a["dv"], L.floor_y - frame["floor_y"])
+        old = trimesh.load(game / "模型" / "scene.glb")
+        for node in old.graph.nodes_geometry:
+            M, g = old.graph[node]
+            m = old.geometry[g].copy()
+            m.apply_transform(M)
+            carved(m, frame, a.get("carve", []))
+            m.apply_transform(T)
+            sc.add_geometry(m, geom_name=f"{game.name}/{g}", node_name=f"{game.name}/{node}")
+        c = carved(trimesh.load(game / "模型" / "collision.glb", force="mesh"), frame, a.get("carve", []))
+        c.apply_transform(T)
+        cols.append(c)
+        info = json.loads((game / "模型" / "scene.json").read_text())
+        lights += [[round(float(x), 3) for x in (T @ [*p, 1.0])[:3]] for p in info["lights"]]
+    return cols, lights
+
+
 def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     """seg_dir：段資料夾，或合併場景資料夾（有 場景.json：多房間格局、照片從每段錄影取）。"""
     from shapely.geometry import MultiPolygon, Point
@@ -696,7 +803,7 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
 
     spts, snrm = sample(scan, 4_000_000 if multi else 1_500_000)
     progress(f"地板 y={L.floor_y:.3f}、主方向 {L.yaw_deg:.1f}°、牆 {len(L.outline)} 段、天花板 {[round(h, 2) for _, h in L.ceilings]} m")
-    frames = scene_frames(seg_dir) if multi else world_frames(seg_dir)
+    frames = scene_frames(seg_dir, places=module_places(spec, L.yaw_deg)) if multi else world_frames(seg_dir)
     out.mkdir(parents=True, exist_ok=True)
     if "modules" in spec:
         spec = merge_modules(seg_dir, spec, L, instances.parent)
@@ -723,7 +830,8 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
     for mat, m in door_parts(L, spec, L.floor_y + top + 0.05):
         P.add(mat, m)
     for a, b, n in wall_segments(area):
-        P.add(wall_zone(L, spec, (a + b) / 2), wall(a, b, n, L.floor_y, L.floor_y + top + 0.05))
+        if not no_wall(L, spec, a, b):
+            P.add(wall_zone(L, spec, (a + b) / 2), wall(a, b, n, L.floor_y, L.floor_y + top + 0.05))
     for name, poly, h in ceils:
         for m in slab_geom(poly, L.floor_y + h, L.floor_y + top + 0.05):  # 低的那層是一圈實心降板
             P.add(name, m)
@@ -732,8 +840,9 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
             P.add(mat, m)
     mats = make_materials(L, spec, frames, out / "textures", spts, snrm, P, scan_color_lookup(scan), progress)
     sc = P.scene(mats)
+    extra_col, extra_lights = attach_models(L, spec, instances.parent, sc)
     sc.export(out / "scene.glb")
-    col = P.collision()
+    col = trimesh.util.concatenate([P.collision(), *extra_col])
     col.export(out / "collision.glb")
     lo, hi = col.bounds
     # 燈：每 2.5 m 一盞，離「那裡的」天花板 0.5 m（照最高天花板放，降板會在燈上面、背光變黑）
@@ -758,7 +867,7 @@ def build(seg_dir: Path, instances: Path, out: Path, progress=print) -> Path:
         "version": 1, "name": spec.get("name", out.parent.name), "up": "+Y", "unit": "m",
         "render": "scene.glb", "collision": "collision.glb", "shading": "lit",
         "source": f"{seg_dir.parent.name}/{seg_dir.name}",  # 用哪個掃描做的（專案裡的 段/<名> 或 場景/<名>），UI 切換掃描版用
-        "lights": [[round(float(x), 3), round(L.floor_y + light_h(x, z), 3), round(float(z), 3)] for x, z in lights],
+        "lights": [[round(float(x), 3), round(L.floor_y + light_h(x, z), 3), round(float(z), 3)] for x, z in lights] + extra_lights,
         "spawn": {"position": [round(float(center[0]), 3), round(L.floor_y + 1.5, 3), round(float(center[1]), 3)], "yaw": 0.0},
         "bounds": {"min": [round(float(v), 4) for v in lo], "max": [round(float(v), 4) for v in hi]},
         "tiles": [],
