@@ -97,7 +97,7 @@ const PACK: Record<PackMode, { label: string; hint: string }> = {
   remote: { label: '給別台電腦算', hint: '程式＋各段原始錄影＋「給處理的人看.txt」。給比較快的 Mac 做正式模型，那邊做完打包「傳回成品」傳回來再匯入。' },
 };
 /** 卡片上的工作進度用的短說法 */
-const JOB_VERB: Record<JobView['kind'], string> = { build: '生成掃描版', preview: '快速預覽', merge: '接區域', tour: '做導覽影片', pack: '打包', import: '匯入' };
+const JOB_VERB: Record<JobView['kind'], string> = { build: '生成掃描版', preview: '快速預覽', merge: '接區域', tour: '做導覽影片', gamebuild: '建遊戲版', pack: '打包', import: '匯入' };
 
 async function api<T = unknown>(url: string, body?: unknown): Promise<T> {
   const init: RequestInit =
@@ -913,6 +913,8 @@ function retrySpec(j: JobView): unknown {
       return { kind: 'import', zip: j.import?.zip, overwrite: j.import?.overwrite ?? [] };
     case 'tour':
       return { kind: 'tour', project: j.project, name: j.name };
+    case 'gamebuild':
+      return { kind: 'gamebuild', project: j.project, name: j.name };
     default:
       return { kind: j.kind, project: j.project, segment: j.segment };
   }
@@ -1115,6 +1117,10 @@ function rebuildButton(p: ProjectView, t: SegmentView, kind: 'preview' | 'build'
   );
 }
 
+/** 畫佈局頁（沒掃描的空間自己畫）；有 drawing.json 的遊戲版才給 */
+const drawLink = (p: ProjectView, game: GameView): Child =>
+  game.hasDrawing ? link('畫佈局', `/draw.html?project=${encodeURIComponent(p.name)}&game=${encodeURIComponent(game.name)}`) : null;
+
 function tourButton(p: ProjectView, game: GameView, busy: boolean): HTMLElement {
   return h(
     'button',
@@ -1235,6 +1241,7 @@ function areaOpens(p: ProjectView, a: Area, full: boolean): Child[] {
     game?.model.exists ? link('開啟遊戲版', sceneUrl(game.model.id), 'primary') : null,
     m.exists ? link(full || !game?.model.exists ? '開啟掃描版' : '掃描版', sceneUrl(m.id), game?.model.exists ? '' : 'primary') : null,
     full && game?.tour ? link('看導覽影片', tourUrl(p.name, game.name, game.tour)) : null,
+    full && game ? drawLink(p, game) : null,
   ];
 }
 
@@ -1306,7 +1313,7 @@ function mainSection(s: State, p: ProjectView, g: Grouped, activeBy: Map<string,
               { class: 'hrow' },
               h('div', { class: 'row' }, h('strong', { class: 'grow' }, x.name), x.module ? tag('模組', 'muted') : x.model.exists ? null : tag('還沒建好', 'todo')),
               gameSummary(x) ? h('div', { class: 'meta' }, gameSummary(x)) : null,
-              h('div', { class: 'buttons' }, x.model.exists ? link('開啟', sceneUrl(x.model.id), 'primary') : null, x.sourceId ? link('開啟掃描版', sceneUrl(x.sourceId)) : null),
+              h('div', { class: 'buttons' }, x.model.exists ? link('開啟', sceneUrl(x.model.id), 'primary') : null, x.sourceId ? link('開啟掃描版', sceneUrl(x.sourceId)) : null, drawLink(p, x)),
             ),
           ),
         )
@@ -1347,8 +1354,9 @@ function gameBlock(p: ProjectView, game: GameView | null, g: Grouped, active: Jo
       h(
         'p',
         { class: 'muted small' },
-        game.usedBy.length ? `這個空間的遊戲版是「${game.usedBy.join('」「')}」的一部分，不能單獨開。` : '只有家具清單（instances.json），還沒建成模型，不能單獨開。',
+        game.usedBy.length ? `這個空間的遊戲版是「${game.usedBy.join('」「')}」的一部分，不能單獨開。` : (game.hasDrawing ? '畫了佈局（drawing.json），還沒建成模型；到畫佈局頁按「套用到遊戲版」。' : '只有家具清單（instances.json），還沒建成模型，不能單獨開。'),
       ),
+      game.hasDrawing ? h('div', { class: 'buttons' }, drawLink(p, game)) : null,
       hosts.length ? h('div', { class: 'buttons' }, ...hosts.map((a) => h('button', { onclick: () => select(areaKey(a.scene.name)) }, `前往「${a.scene.name}」`))) : null,
     );
   }
@@ -1362,7 +1370,7 @@ function gameBlock(p: ProjectView, game: GameView | null, g: Grouped, active: Jo
     modules && game.modules.length ? kv('合併模組', game.modules.join('、')) : null,
     kv('導覽影片', game.tour ? `${fmtTime(game.tour)} 做的` : '還沒有'),
     ...active.filter((j) => j.kind === 'tour').map(jobStrip),
-    h('div', { class: 'buttons' }, game.tour ? link('看導覽影片', tourUrl(p.name, game.name, game.tour)) : null, tourButton(p, game, touring)),
+    h('div', { class: 'buttons' }, game.tour ? link('看導覽影片', tourUrl(p.name, game.name, game.tour)) : null, tourButton(p, game, touring), drawLink(p, game)),
     kv('匯出', 'glTF 二進位（.glb），貼圖包在檔案裡；+Y 朝上、單位公尺'),
     h(
       'div',

@@ -52,7 +52,7 @@ export default defineConfig({
     // three 本身就約 700 kB，而且這個 viewer 一開場就要用到全部程式，拆包沒有好處；不要為了預設的 500 kB 門檻一直警告。
     chunkSizeWarningLimit: 1024,
     // tour-render.html：導覽影片逐幀渲染用的頁面（scripts/tour-render.mjs 開）
-    rolldownOptions: { input: { main: path.join(here, 'index.html'), tour: path.join(here, 'tour-render.html') } },
+    rolldownOptions: { input: { main: path.join(here, 'index.html'), tour: path.join(here, 'tour-render.html'), draw: path.join(here, 'draw.html') } },
   },
   test: { environment: 'node' },
 });

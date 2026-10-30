@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>畫佈局</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <div id="app">
+      <div id="stage"><canvas id="cv"></canvas><div id="coord"></div><div id="hint"></div></div>
+      <aside>
+        <h1 id="title">畫佈局</h1>
+        <a id="back" href="/">← 回管理頁</a>
+        <h2>工具</h2>
+        <div class="tools" id="tools"></div>
+        <h2>尺寸（公尺）</h2>
+        <label class="row">新畫的深度 <input id="depth" type="number" step="0.05" min="0.02" /></label>
+        <label class="row">對齊 10 cm 格線（G） <input id="snap" type="checkbox" checked /></label>
+        <h2>選取的物件</h2>
+        <div id="props" class="props"></div>
+        <h2>場景</h2>
+        <div id="scene"></div>
+        <h2>存檔</h2>
+        <div class="btns">
+          <button id="save">儲存（⌘S）</button><button id="undo">復原（⌘Z）</button><button id="redo">重做（⇧⌘Z）</button><button id="clear">全部清除</button>
+        </div>
+        <div id="status"></div>
+        <h2>建遊戲版</h2>
+        <div class="btns"><button id="apply">套用到遊戲版</button></div>
+        <div id="job"></div>
+        <h2>怎麼畫</h2>
+        <ul class="help">
+          <li>外框：連點成多邊形，點回起點閉合；選取後拖頂點改</li>
+          <li>牆、隔板：一直點，連續畫；Enter、Esc 或雙擊結束</li>
+          <li>門、桌子、櫃子、沙發、書櫃、白板、玻璃隔間：點起點再點終點，或直接拖曳。畫的是長邊的中線；正面在畫線方向的右手邊（有小三角），可按「翻轉正面」</li>
+          <li>椅子、圓桌、洗手台、冰箱、影印機、盆栽：點一下放，R 轉 90°</li>
+          <li>白板要貼牆（建置時會吸到最近的牆）</li>
+          <li>選取：點物件；拖曳移動、拖端點改長度；Delete 刪除；⌘D 複製；方向鍵微調 5 cm</li>
+          <li>按住 Shift：角度鎖 15°。平移：右鍵／中鍵拖曳或空白鍵＋拖曳；縮放：滾輪</li>
+        </ul>
+      </aside>
+    </div>
+    <script type="module" src="/src/draw.ts"></script>
+  </body>
+</html>

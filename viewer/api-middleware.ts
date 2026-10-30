@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { type Eta, estimate, learn, type Model, PLAN, RateSampler, stepEstimate } from './eta.ts';
 import { type Job, type JobKind, type JobRunner, type JobSpec, type LogInfo, outputKey } from './jobs.ts';
+import { gameDir, hasDrawingScene, loadDrawing, saveDrawing } from './drawing.ts';
 import { addNote, notesDir, updateNote } from './notes.ts';
 import {
   createProject,
@@ -37,7 +38,8 @@ import {
 //   GET  /projects/<名>/size       每種打包各約多大
 //   POST /jobs                     排工作：{ kind: 'build' | 'preview', project, segment }、{ kind: 'merge', project, name, segments }、
 //                                  { kind: 'pack', project, mode: 'models' | 'results' | 'all' | 'remote' }、{ kind: 'import', zip, overwrite: [...] }、
-//                                  { kind: 'tour', project, name }（遊戲版導覽影片，已經有了就換掉）
+//                                  { kind: 'tour', project, name }（遊戲版導覽影片，已經有了就換掉）、
+//                                  { kind: 'gamebuild', project, name }（畫好佈局後建遊戲版；name＝drawing.json 的 scene，跑 scripts/game-build.sh）
 //   POST /build-all                還沒有正式模型的段全部排進去 { project }
 //   POST /rebuild                  刪掉成品再排一次：{ project, segment, kind: 'build' | 'preview' } 或 { project, scene }
 //   POST /jobs/<id>/cancel         取消排隊或停止進行中
@@ -48,6 +50,8 @@ import {
 //   POST /imports/inspect          看 zip 裡有什麼、和本地哪裡衝突 { zip }
 //   POST /launch/<名>              開終端機跑 scripts/ 的 record／doctor.command（要 sudo 與鍵盤互動，不在伺服器裡跑）
 //   POST /notes                    遊戲版插旗回報 { project, game, text, camera, hit, items, version, image（JPEG data URL） }（見 notes.ts）
+//   GET  /draw?project&game        遊戲版的畫佈局：{ drawing（沒有 drawing.json 回空白）, exists, plan（ref/plan.json，沒有底圖是 null） }（見 drawing.ts）
+//   POST /draw                     存佈局 { project, game, drawing }（寫暫存再 rename；遊戲版資料夾不存在就建立）
 //   POST /notes/update             { project, game, id, action: 'reply' | 'done' | 'reopen' | 'delete', text? }
 
 export interface SegmentView extends SegmentInfo {
@@ -202,6 +206,8 @@ function describeJob(runner: JobRunner, j: Job, meta: (p: string, f: string) => 
       return { title: `匯入「${j.project}」`, from: j.import?.zip ?? '', sceneId: null, output: null };
     case 'tour':
       return { title: `導覽影片「${j.name}」`, from: `${j.project}／遊戲版 ${j.name}`, sceneId: null, output: null };
+    case 'gamebuild':
+      return { title: `建遊戲版「${j.name}」`, from: `${j.project}／畫好的佈局 ${j.name}`, sceneId: null, output: null };
   }
 }
 
@@ -381,6 +387,12 @@ export function jobSpec(runner: JobRunner, body: Record<string, unknown>, replac
     if (!existsSync(path.join(game, '模型', 'scene.json')) || !existsSync(path.join(game, 'instances.fit.json'))) throw bad(`遊戲版「${name}」還沒建好，不能做導覽影片`);
     return { kind, project, name };
   }
+  if (kind === 'gamebuild') {
+    const name = body.name;
+    if (!safeFolder(name)) throw bad('場景名不對');
+    if (!hasDrawingScene(runner.projectsDir, project, name)) throw bad(`沒有哪個遊戲版畫了場景「${name}」的佈局（drawing.json）；先在畫佈局頁存檔`);
+    return { kind, project, name };
+  }
   if (kind === 'pack') {
     const mode = body.mode;
     if (mode !== 'models' && mode !== 'results' && mode !== 'all' && mode !== 'remote') throw bad('打包方式不對');
@@ -430,6 +442,16 @@ export function apiHandler(opts: ApiOptions) {
       if (method === 'GET' && url === '/state') return send(res, 200, collectState(runner));
       if (method === 'GET' && url === '/imports') return send(res, 200, importCandidates(runner.exportsDir, opts.downloadsDir));
 
+      if (method === 'GET' && url === '/draw') {
+        const q = new URL(req.url ?? '/', 'http://x').searchParams;
+        try {
+          const dir = gameDir(runner.projectsDir, q.get('project'), q.get('game'));
+          return send(res, 200, loadDrawing(dir, q.get('game')!));
+        } catch (e) {
+          throw bad((e as Error).message);
+        }
+      }
+
       let m = url.match(/^\/projects\/([^/]+)\/size$/);
       if (m && method === 'GET') {
         const project = needProject(runner, decodeURIComponent(m[1]));
@@ -465,6 +487,15 @@ export function apiHandler(opts: ApiOptions) {
             queued.push(enqueue(runner, spec));
           }
           return send(res, 201, { queued: queued.length });
+        }
+        if (url === '/draw') {
+          const body = await readBody(req, 4 << 20);
+          try {
+            saveDrawing(runner.projectsDir, body.project, body.game, body.drawing);
+          } catch (e) {
+            throw bad((e as Error).message);
+          }
+          return send(res, 200, { ok: true });
         }
         if (url === '/notes' || url === '/notes/update') {
           const body = await readBody(req, 8 << 20); // 截圖

@@ -1,0 +1,30 @@
+/* 畫佈局頁；版面沿用 tschool_gta 的辦公室編輯器 */
+:root { --bg: #f4f2ee; --panel: #ffffff; --ink: #222; --mute: #777; --line: #ddd; --accent: #2f6fd6; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font-family: system-ui, "PingFang TC", sans-serif; }
+#app { display: flex; height: 100%; }
+#stage { flex: 1; position: relative; overflow: hidden; }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+#coord { position: absolute; left: 10px; bottom: 10px; background: rgba(255,255,255,.85); padding: 3px 8px; border-radius: 4px; font: 12px ui-monospace, monospace; }
+#hint { position: absolute; left: 50%; top: 10px; transform: translateX(-50%); background: rgba(34,34,34,.85); color: #fff; padding: 6px 12px; border-radius: 6px; font-size: 13px; pointer-events: none; }
+aside { width: 290px; background: var(--panel); border-left: 1px solid var(--line); padding: 12px; overflow-y: auto; box-sizing: border-box; font-size: 13px; }
+h1 { font-size: 15px; margin: 0 0 4px; }
+#back { font-size: 12px; color: var(--accent); text-decoration: none; }
+h2 { font-size: 12px; color: var(--mute); margin: 14px 0 6px; font-weight: 600; }
+.tools { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.tools button { display: flex; align-items: center; gap: 6px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; font-size: 13px; text-align: left; }
+.tools button.on { border-color: var(--accent); background: #eaf1fd; }
+.tools kbd { margin-left: auto; color: var(--mute); font: 11px ui-monospace, monospace; }
+.sw { width: 12px; height: 12px; border-radius: 2px; flex: none; }
+label.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+input[type=number], input[type=text], select { width: 84px; padding: 3px 4px; box-sizing: border-box; }
+input[type=text] { width: 150px; }
+input[type=color] { width: 44px; height: 24px; padding: 0; }
+.props .none { color: var(--mute); }
+.btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.btns button, .props button { padding: 7px 10px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; font-size: 13px; }
+.btns button:disabled { opacity: .5; cursor: default; }
+#save, #apply { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+#status, #job { margin-top: 6px; color: var(--mute); min-height: 1.2em; }
+#job.bad { color: #b91c1c; }
+#job a { color: var(--accent); }
+ul.help { margin: 0; padding-left: 16px; color: #444; line-height: 1.7; }

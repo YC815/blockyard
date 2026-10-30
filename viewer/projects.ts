@@ -271,6 +271,8 @@ export interface GameVersion {
   sourceId: string | null;
   /** 導覽影片 導覽/tour.mp4 的最後修改時間（ISO）；還沒做是 null */
   tour: string | null;
+  /** 有畫佈局（遊戲版/<名>/drawing.json）：管理頁給「畫佈局」連結；沒掃描的空間只有這個也算遊戲版 */
+  hasDrawing: boolean;
 }
 
 /** 模組：instances.json 的 modules[].spec（相對那份清單）指到的資料夾名，沒有 spec 用 name */
@@ -284,7 +286,7 @@ function moduleNames(spec: Record<string, unknown>): string[] {
 
 export function listGameVersions(projectsDir: string, project: string): GameVersion[] {
   const root = path.join(projectsDir, project, '遊戲版');
-  const names = dirs(root).filter((n) => existsSync(path.join(root, n, 'instances.json')) || existsSync(path.join(root, n, '模型')));
+  const names = dirs(root).filter((n) => existsSync(path.join(root, n, 'instances.json')) || existsSync(path.join(root, n, '模型')) || existsSync(path.join(root, n, 'drawing.json')));
   const specs = new Map(names.map((n) => [n, readJson(path.join(root, n, 'instances.json')) ?? {}]));
   const usedBy = new Map<string, string[]>();
   for (const [n, spec] of specs) for (const m of moduleNames(spec)) usedBy.set(m, [...(usedBy.get(m) ?? []), n]);
@@ -313,6 +315,7 @@ export function listGameVersions(projectsDir: string, project: string): GameVers
     } catch {
       // 還沒做
     }
+    const hasDrawing = existsSync(path.join(projectsDir, rel, 'drawing.json'));
     const users = usedBy.get(name) ?? [];
     const modules = moduleNames(spec);
     return {
@@ -320,7 +323,7 @@ export function listGameVersions(projectsDir: string, project: string): GameVers
       model,
       updated,
       // 合併模組的清單（有 modules）還沒建也不是模組，是「還沒建好」
-      module: !model.exists && (users.length > 0 || (!model.dir && !hasFit && modules.length === 0)),
+      module: !model.exists && (users.length > 0 || (!model.dir && !hasFit && !hasDrawing && modules.length === 0)),
       usedBy: users,
       modules,
       faces: num(obj(scene.stats).renderFaces),
@@ -330,6 +333,7 @@ export function listGameVersions(projectsDir: string, project: string): GameVers
       source,
       sourceId: sourceId && existsSync(path.join(projectsDir, sourceId, 'scene.json')) ? sourceId : null,
       tour,
+      hasDrawing,
     };
   });
 }

@@ -11,5 +11,5 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true
   },
-  "include": ["src", "tests", "vite.config.ts", "scenes-middleware.ts", "api-middleware.ts", "jobs.ts", "eta.ts", "projects.ts", "notes.ts"]
+  "include": ["src", "tests", "vite.config.ts", "scenes-middleware.ts", "api-middleware.ts", "jobs.ts", "eta.ts", "projects.ts", "notes.ts", "drawing.ts"]
 }
