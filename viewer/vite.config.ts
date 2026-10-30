@@ -48,6 +48,7 @@ function admin(): Plugin {
 
 export default defineConfig({
   plugins: [scenes(), admin()],
+  server: { port: 5273, strictPort: true },  // 5173 起跳是 tschool_gta 的；port 被佔就報錯，不要自己跳去別的 port
   build: {
     // three 本身就約 700 kB，而且這個 viewer 一開場就要用到全部程式，拆包沒有好處；不要為了預設的 500 kB 門檻一直警告。
     chunkSizeWarningLimit: 1024,

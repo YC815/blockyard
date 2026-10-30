@@ -75,4 +75,4 @@ PY
 
 echo
 echo "總耗時 $(((SECONDS - T_START) / 60)) 分 $(((SECONDS - T_START) % 60)) 秒"
-echo "完成。看結果：http://localhost:5173/?scene=${OUT#"$ROOT/data/projects/"}"
+echo "完成。看結果：http://localhost:5273/?scene=${OUT#"$ROOT/data/projects/"}"

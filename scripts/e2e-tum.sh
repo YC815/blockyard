@@ -148,4 +148,4 @@ echo
 echo "匯出與遊戲資產的檔案："
 ls -lh "$ROOT/data/export/$NAME" "$ROOT/data/build/$NAME" "$ROOT/data/export/${NAME}-merged" "$ROOT/data/build/${NAME}-merged"
 echo
-echo "完成。看結果：開一個終端機，cd viewer && pnpm dev，網址 http://localhost:5173/?scene=${NAME} 與 http://localhost:5173/?scene=${NAME}-merged"
+echo "完成。看結果：開一個終端機，cd viewer && pnpm dev，網址 http://localhost:5273/?scene=${NAME} 與 http://localhost:5273/?scene=${NAME}-merged"

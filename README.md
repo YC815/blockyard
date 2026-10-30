@@ -30,7 +30,7 @@
 
 ## 現場：你要做什麼
 
-在 Finder 雙擊專案最上層的 `開始.command`，會打開管理頁（`http://localhost:5173/`）。之後都在這頁操作：
+在 Finder 雙擊專案最上層的 `開始.command`，會打開管理頁（`http://localhost:5273/`）。之後都在這頁操作：
 
 1. 上方先選專案，沒有就按「新專案」建一個（`data/projects/<專案>/`，整包複製就能帶走，結構見 `docs/資料結構.md`）。錄影會錄進目前選的專案。
 2. 出發前按「相機自檢」。全部 `[PASS]` 才出發。
@@ -86,7 +86,7 @@ scan/.venv/bin/scan share data/projects/<專案> --out data/exports/<名字>.zip
 
 ## 網頁漫遊
 
-雙擊 `開始.command`，在管理頁選專案，按段卡片的「開啟預覽／開啟模型」或「場景」的「開啟」，新分頁就會開網頁漫遊。網址是 `http://localhost:5173/?scene=<場景 ID>`，場景 ID 是 `data/projects/` 底下的相對路徑（例如 `學校/段/20261019-083015_跨域-01/模型`、`學校/場景/跨域合併/模型`），放進網址要 URL 編碼。手動啟動：`cd viewer && pnpm install && pnpm dev`。專案資料夾換地方：啟動前設環境變數 `SCAN_BUILD_DIR`。
+雙擊 `開始.command`，在管理頁選專案，按段卡片的「開啟預覽／開啟模型」或「場景」的「開啟」，新分頁就會開網頁漫遊。網址是 `http://localhost:5273/?scene=<場景 ID>`，場景 ID 是 `data/projects/` 底下的相對路徑（例如 `學校/段/20261019-083015_跨域-01/模型`、`學校/場景/跨域合併/模型`），放進網址要 URL 編碼。手動啟動：`cd viewer && pnpm install && pnpm dev`。專案資料夾換地方：啟動前設環境變數 `SCAN_BUILD_DIR`。
 
 點畫面開始（滑鼠鎖定，Esc 放開）。按鍵：
 

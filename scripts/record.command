@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.." || exit 1
 export PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:$PATH"
 PROJECT="$(head -n 1 data/projects/.current 2>/dev/null | tr -d '\r')"
 if [[ -z "$PROJECT" || ! -d "data/projects/$PROJECT" ]]; then
-  echo "還沒有選專案：先在管理頁（http://localhost:5173/）上方建立或選擇專案，再按「開始錄影」。"
+  echo "還沒有選專案：先在管理頁（http://localhost:5273/）上方建立或選擇專案，再按「開始錄影」。"
   echo; read -r -p "按 Enter 關閉…" _
   exit 1
 fi
