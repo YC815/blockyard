@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import functools
+import json
+import os
+import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -101,3 +105,61 @@ class PreviewWindow:
     def close(self) -> None:
         cv2.destroyWindow(WIN_NAME)
         cv2.waitKey(1)
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    """寫暫存再 os.replace，讀的人不會看到寫一半的檔；權限放寬（root 寫的，一般使用者要讀得到）。"""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def write_done(ui_dir: Path, summary: str, exit_code: int) -> None:
+    """結束時最後一次寫 status.json：{done: true, summary, exit_code}。"""
+    Path(ui_dir).mkdir(parents=True, exist_ok=True)
+    status = {"pid": os.getpid(), "done": True, "summary": summary, "exit_code": exit_code, "updated": time.time()}
+    _atomic_write(Path(ui_dir) / "status.json", json.dumps(status, ensure_ascii=False).encode())
+
+
+class FileWindow:
+    """和 PreviewWindow 同介面，但不開視窗：預覽寫成 <dir>/preview.jpg，指令從 <dir>/control 讀，狀態寫 <dir>/status.json。
+    給管理頁用（root 行程沒辦法開視窗）。dir 由一般使用者建，root 寫進去的檔都開成 644，control 由一般使用者寫、root 刪。"""
+
+    def __init__(self, ui_dir: Path, status_fn=None, image_interval: float = 0.2, status_interval: float = 1.0) -> None:
+        self.dir = Path(ui_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.status_fn = status_fn
+        self.image_interval, self.status_interval = image_interval, status_interval
+        self._last_image = self._last_status = float("-inf")
+        (self.dir / "control").unlink(missing_ok=True)  # 上一次殘留的指令不算數
+
+    def show(self, img: np.ndarray) -> None:
+        now = time.monotonic()
+        if now - self._last_image >= self.image_interval:
+            self._last_image = now
+            ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            if ok:
+                _atomic_write(self.dir / "preview.jpg", buf.tobytes())
+        if now - self._last_status >= self.status_interval:
+            self._last_status = now
+            self.write_status()
+
+    def write_status(self) -> None:
+        status = {"pid": os.getpid(), "recording": None, "seconds": 0, "frames": 0, "drops": 0, "warns": [], "error": None}
+        if self.status_fn:
+            status.update(self.status_fn())
+        status["updated"] = time.time()
+        _atomic_write(self.dir / "status.json", json.dumps(status, ensure_ascii=False).encode())
+
+    def poll_key(self) -> str | None:
+        f = self.dir / "control"
+        try:
+            cmd = f.read_text().strip()
+            f.unlink(missing_ok=True)
+        except OSError:
+            return None
+        return cmd if cmd in ("toggle", "quit") else None
+
+    def close(self) -> None:
+        pass

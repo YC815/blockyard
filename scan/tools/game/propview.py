@@ -13,6 +13,7 @@ from scan.fuse import open_segs, match_frames
 from scan.d2c import undistort
 seg, L, snip, out = Path(sys.argv[1]), pickle.load(open(sys.argv[2], "rb")), json.loads(Path(sys.argv[3]).read_text()), sys.argv[4]
 want = [int(x) for x in sys.argv[5].split(",")]
+R.KINDS.update(__import__("scan.game.props", fromlist=["load_project"]).load_project(seg))  # <專案>/家具/*.py
 P = Parts()
 for it, parts in R.build_furniture(L, snip):
     for mat, m in parts: P.add(mat, m)

@@ -15,6 +15,8 @@ export const PLAN: Record<JobKind, string[]> = {
   import: ['解壓縮', '搬進專案'],
   tour: ['渲染導覽影片'],
   gamebuild: ['建置遊戲版'],
+  ai: ['準備', '規劃', '分工', '建模', '對照圖'],
+  roblox: ['輸出 Roblox 檔'],
 };
 
 /**
@@ -35,10 +37,15 @@ const DEFAULT_PER_UNIT: Record<string, number> = {
   'import:1': 0.01,
   'import:2': 0.0005,
   'gamebuild:1': 120, // 猜的，做完一次就改用實際紀錄
+  'roblox:1': 30,
+  'ai:2': 180, // AI 重建：規劃、分工（多個 agent 同時跑）的時間都是猜的，做完一次就改用實際紀錄
+  'ai:3': 1200,
+  'ai:4': 60,
+  'ai:5': 60,
   'tour:1': 400, // 跨域合併（72 m²、25 秒影片）約 6–7 分鐘
 };
 /** 不知道大小時當作的大小：5000 幀（約 3 分鐘的錄影）、兩段約 130 MB 的地圖、1 GB 的打包／zip */
-const TYPICAL_UNITS: Record<JobKind, number> = { build: 5000, preview: 5000, merge: 130, pack: 1000, import: 1000, tour: 1, gamebuild: 1 };
+const TYPICAL_UNITS: Record<JobKind, number> = { build: 5000, preview: 5000, merge: 130, pack: 1000, import: 1000, tour: 1, gamebuild: 1, ai: 1, roblox: 1 };
 
 /** 預覽的前 3 步跟正式模型一樣，共用紀錄 */
 const key = (kind: JobKind, n: number) => (kind === 'preview' && n <= 3 ? `build:${n}` : `${kind}:${n}`);

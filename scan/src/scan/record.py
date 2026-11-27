@@ -102,6 +102,15 @@ class Recorder:
         return self._seg_name
 
     @property
+    def stats(self) -> dict:
+        """目前這一段的 {frames, drops}（唯讀複本）。"""
+        with self._stats_lock:
+            return dict(self._seg_stats)
+
+    def seconds(self, now: float) -> int:
+        return max(0, int(now - self._seg_t0)) if self._seg_name else 0
+
+    @property
     def finished(self) -> bool:
         return self.cam.finished
 
@@ -317,6 +326,7 @@ def add_parser(sub) -> None:
     p.add_argument("--auto-start", action="store_true", help="一啟動就開始錄第一段")
     p.add_argument("--seconds", type=float, help="幾秒後自動結束")
     p.add_argument("--no-preview", action="store_true", help="不開預覽視窗")
+    p.add_argument("--ui-dir", type=Path, help="不開視窗，改用資料夾和管理頁溝通（preview.jpg、control、status.json）")
     p.add_argument("--ae-max-ratio", type=float, help="彩色自動曝光上限 = 預設 × 比例，例如 0.3（走動時比較不糊）")
     p.add_argument("--preset", help="depth preset 名稱，例如 Default、High Accuracy")
     p.set_defaults(run=run)
@@ -332,7 +342,45 @@ def make_camera(args) -> Camera:
     return OrbbecCamera(ae_max_ratio=args.ae_max_ratio, preset=args.preset)
 
 
+class _Tee:
+    """印到原本的 stdout，同時留一份當 status.json 的 summary。"""
+
+    def __init__(self, out):
+        self.out, self.parts = out, []
+
+    def write(self, s):
+        self.parts.append(s)
+        n = self.out.write(s)
+        self.out.flush()
+        return n
+
+    def flush(self):
+        self.out.flush()
+
+
 def run(args) -> int:
+    if not getattr(args, "ui_dir", None):
+        return _run(args)
+    import contextlib
+    import sys
+
+    from scan.preview import write_done
+
+    tee = _Tee(sys.stdout)
+    code = 1
+    try:
+        with contextlib.redirect_stdout(tee):
+            code = _run(args)
+    except BaseException as e:
+        tee.parts.append(f"錯誤：{type(e).__name__}: {e}\n")
+        raise
+    finally:
+        write_done(args.ui_dir, "".join(tee.parts).strip(), code)
+        chown_back(args.ui_dir)
+    return code
+
+
+def _run(args) -> int:
     subdir = ""
     if args.project:
         if not (args.project / "project.json").exists():
@@ -397,7 +445,11 @@ def _loop(args, rec: Recorder, health: Health, stop: threading.Event, next_name,
     poller = SystemPoller(health, args.out)
     poller.start()
     window = None
-    if not args.no_preview:
+    if getattr(args, "ui_dir", None):
+        from scan.preview import FileWindow
+
+        window = FileWindow(args.ui_dir, lambda: _status(rec, health))
+    elif not args.no_preview:
         from scan.preview import PreviewWindow
 
         window = PreviewWindow()
@@ -434,6 +486,17 @@ def _loop(args, rec: Recorder, health: Health, stop: threading.Event, next_name,
         poller.stop()
         if window is not None:
             window.close()
+
+
+def _status(rec: Recorder, health: Health) -> dict:
+    now = time.monotonic()
+    return {
+        "recording": rec.recording,
+        "seconds": rec.seconds(now),
+        **rec.stats,
+        "warns": [w.text for w in current_warns(rec, health, now)],
+        "error": rec.error,
+    }
 
 
 def _show(window, rec: Recorder, health: Health, beeper: Beeper, now: float) -> None:

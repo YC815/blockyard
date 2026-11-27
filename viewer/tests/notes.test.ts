@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { addNote, notesDir, readNotes, updateNote } from '../notes';
+import { addNote, notesDir, readNotes, saveThumb, updateNote } from '../notes';
 import { noteTitle } from '../src/notes';
 
 const projects = mkdtempSync(path.join(os.tmpdir(), 'notes-'));
@@ -66,5 +66,20 @@ describe('noteTitle', () => {
   it('uses the first line of the first message, truncated', () => {
     expect(noteTitle({ id: 3, thread: [{ from: 'user', text: '桌子少一張\n第二行', at: '' }] })).toBe('#3 桌子少一張');
     expect(noteTitle({ id: 4, thread: [{ from: 'user', text: '一'.repeat(30), at: '' }] })).toBe(`#4 ${'一'.repeat(24)}…`);
+  });
+});
+
+describe('saveThumb', () => {
+  const thumb = path.join(projects, '學校/遊戲版/跨域合併/thumb.jpg');
+  it('writes thumb.jpg', () => {
+    saveThumb(projects, '學校', '跨域合併', JPEG);
+    expect(readFileSync(thumb)).toEqual(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  });
+  it('rejects path traversal, missing games, non-jpeg and oversize', () => {
+    expect(() => saveThumb(projects, '學校', '../段', JPEG)).toThrow();
+    expect(() => saveThumb(projects, '../x', '跨域合併', JPEG)).toThrow();
+    expect(() => saveThumb(projects, '學校', '沒有這個', JPEG)).toThrow();
+    expect(() => saveThumb(projects, '學校', '跨域合併', 'data:image/png;base64,AAAA')).toThrow();
+    expect(() => saveThumb(projects, '學校', '跨域合併', `data:image/jpeg;base64,${Buffer.alloc(3 << 20).toString('base64')}`)).toThrow('2 MB');
   });
 });

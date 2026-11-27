@@ -83,10 +83,12 @@ function sendFile(res: ServerResponse, file: string, range?: string): void {
   }
   let status: 200 | 404 | 500 = 200;
   let size = 0;
+  let mtime = new Date(0);
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) status = 404;
     size = st.size;
+    mtime = st.mtime;
   } catch {
     status = 500;
   }
@@ -96,6 +98,7 @@ function sendFile(res: ServerResponse, file: string, range?: string): void {
   }
   res.setHeader('Content-Type', TYPES[path.extname(file).toLowerCase()] ?? 'application/octet-stream');
   res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Last-Modified', mtime.toUTCString());
   res.setHeader('Accept-Ranges', 'bytes');
   // 影片要能跳著讀（Safari 沒有 Range 回應不播）
   const r = parseRange(range, size);

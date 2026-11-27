@@ -18,5 +18,10 @@ echo
 echo "== 1 渲染導覽影片（$(date +%H:%M) 開始）"
 "$SCAN" game tour "$GAME" || { rc=$?; echo "失敗：渲染導覽影片（結束碼 ${rc}）" >&2; exit "$rc"; }
 echo "-- 1 渲染導覽影片：$((SECONDS - T0)) 秒"
+# 沒有縮圖就從影片三分之一處截一張（走一圈按 Esc 時會換成使用者自己的角度）
+if [[ ! -f "$GAME/thumb.jpg" ]] && command -v ffmpeg >/dev/null; then
+  DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$GAME/導覽/tour.mp4" 2>/dev/null || echo 0)
+  ffmpeg -v error -y -ss "$(awk -v d="$DUR" 'BEGIN{print d/3}')" -i "$GAME/導覽/tour.mp4" -frames:v 1 -vf scale=960:-2 -q:v 4 "$GAME/thumb.jpg" || true
+fi
 echo
 echo "完成。影片：${GAME#"$ROOT/"}/導覽/tour.mp4"

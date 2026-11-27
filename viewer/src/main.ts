@@ -1,4 +1,3 @@
-import './style.css';
 import {
   BufferGeometry,
   DoubleSide,
@@ -71,11 +70,17 @@ function outline(it: FitItem, yawDeg: number, y: number): LineLoop {
 async function main(): Promise<void> {
   const name = new URLSearchParams(location.search).get('scene');
   if (!name) {
-    // 沒帶 ?scene= 就是管理頁（專案、段、生成模型、合併、場景、遊戲版清單）
-    const { mountAdmin } = await import('./admin');
-    mountAdmin(document.body);
+    // 沒帶 ?scene= 就是管理頁（React，見 src/app/）
+    const { mountAdmin } = await import('./app/mount');
+    const host = document.createElement('div');
+    host.id = 'root';
+    host.style.height = '100%';
+    document.body.append(host);
+    mountAdmin(host);
     return;
   }
+  // 檢視器專用的全域樣式（深色、不捲動）；放這裡才不會蓋到管理頁
+  await import('./style.css');
   const hud = new Hud(document.getElementById('hud')!);
   const renderer = makeRenderer();
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -301,11 +306,18 @@ async function main(): Promise<void> {
     if (controls.isLocked) inspect();
     else controls.lock();
   });
+  // 遊戲版縮圖：走了 5 秒以上、第一次放開滑鼠時，截當下的畫面（使用者自己停下來看的角度，比出生點好看）。
+  // 每次進來最多截一次；要在 render 同一個 frame 內截，所以只設旗標，由 render loop 截。
+  let thumbDue = false;
+  let thumbTaken = false;
+  let lockedAt = 0;
   controls.addEventListener('lock', () => {
+    lockedAt = performance.now();
     hud.status('');
     document.body.classList.add('locked');
   });
   controls.addEventListener('unlock', () => {
+    if (game && !thumbTaken && performance.now() - lockedAt >= 5000) thumbDue = thumbTaken = true;
     hud.status('點畫面繼續');
     document.body.classList.remove('locked');
   });
@@ -351,6 +363,15 @@ async function main(): Promise<void> {
       camera.position.copy(eye);
     }
     renderer.render(scene, camera);
+    if (thumbDue && game) {
+      thumbDue = false;
+      try {
+        const image = snapshot(renderer.domElement, 960);
+        void fetch('/api/thumb', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project: game.project, game: game.name, image }) }).catch(() => {});
+      } catch {
+        /* 同上 */
+      }
+    }
     hud.frame(now, {
       pos: player.position,
       fly: player.fly,

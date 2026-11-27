@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "blockyard-ui",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": ["-c", "cd viewer && SCAN_NO_JOBS=1 pnpm exec vite --port 5299 --strictPort"],
+      "port": 5299
+    }
+  ]
+}

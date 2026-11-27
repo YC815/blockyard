@@ -49,5 +49,5 @@ for v in range(int(v0), int(v1) + 1):
     im[min(y, im.shape[0] - 1), :] //= 2
     cv2.putText(im, str(v), (2, y - 2), 0, 0.4, (0, 0, 200), 1)
 cv2.imwrite(str(ref / "plan.png"), im)
-(ref / "plan.json").write_text(json.dumps({"u0": float(u0), "v0": float(v0), "ppm": PPM, "segment": seg.name}, ensure_ascii=False))
+(ref / "plan.json").write_text(json.dumps({"u0": float(u0), "v0": float(v0), "ppm": PPM, "segment": seg.name, "yaw_deg": float(L.yaw_deg)}, ensure_ascii=False))
 print(f"寫出 {ref}：plan.png 左上角 (u {u0:g}, v {v0:g})、{PPM} px/m；frame.yaw_deg = {L.yaw_deg}、地板 y = {L.floor_y:.3f}")

@@ -65,6 +65,7 @@ def load_spec(path: Path) -> dict:
     """讀清單；includes（相對於清單的 glob，例如 "parts/*.json"）的片段依檔名順序合進來：types、colors 補沒有的，items、doors、not_seats 接在後面，
     分區（wall_zones、floor_zones、ceiling_zones）也接在後面；remove_ids 列的 id 從清單拿掉，override_types 直接換掉同名類型的定義，walls／wall_holes（手寫牆線）蓋過清單的。
     一件物件一個片段檔，好幾個人可以同時寫不同物件。"""
+    KINDS.update(__import__("scan.game.props", fromlist=["load_project"]).load_project(path))  # <專案>/家具/*.py
     spec = json.loads(path.read_text())
     drop = set()
     for pat in spec.get("includes", []):
@@ -890,3 +891,6 @@ def add_parser(sub) -> None:
     from scan.game.tour import add_parser as tour_parser
 
     tour_parser(s)
+    from scan.game.ai import add_parser as ai_parser
+
+    ai_parser(s)

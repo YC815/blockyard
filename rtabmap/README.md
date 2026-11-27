@@ -1,6 +1,6 @@
 # RTAB-Map
 
-現場主路線：用 RTAB-Map 的 GUI 邊走邊建圖，回家用命令列工具合併、檢查、匯出。參數的單一來源是 `rtabmap/params.toml`。
+RTAB-Map 只在回家「量尺寸」時用命令列工具算軌跡、檢查。參數的單一來源是 `rtabmap/params.toml`。
 
 ## 1. 安裝
 
@@ -12,7 +12,7 @@
 
 ## 2. 現場怎麼用
 
-> 目前不使用：336L 接不上（RTAB-Map 內附 Orbbec SDK 2.8.7 的彩色串流起不來）。現場改用管理頁「開始錄影」→「快速預覽」，見專案最上層 `README.md`。下面留作紀錄。
+> 已移除：336L 接不上（RTAB-Map 內附 Orbbec SDK 2.8.7 的彩色串流起不來），`scripts/start.command`、`start.sh` 已刪（見 git 歷史）。現場改用 Blockyard 錄影。下面留作紀錄。
 
 1. 出發前雙擊 `開始.command`，管理頁按「相機自檢」（或直接雙擊 `scripts/doctor.command`）。
 2. 雙擊 `scripts/start.command` → 輸入電腦密碼（macOS 開 Orbbec 要 root）。相機同一時間只能被一個程式開，腳本會先檢查風阻遊戲（port 8000）、閃身步（port 8765）、`scan record`／`scan doctor`、OrbbecViewer、另一個 RTAB-Map，有就停下來告訴你。
@@ -20,13 +20,13 @@
    - New database 不會問檔名，直接在工作目錄（預期是 `data/db/`）建 `rtabmap.tmp.db`；名字要到存檔視窗才打。預設檔名是日期（`yyMMdd-hhmmss.db`），要改掉。
    - **絕不按 Discard**：它會把這一段直接刪掉。Mac 上這顆鈕可能寫成「Don't Save」，也不能按。
    - 以上依 RTAB-Map 0.23.8 程式內的對話框文字整理，週一測試清單第 7 項實測確認。
-   - 其他會跳出來的對話框（暫存資料庫已存在時 Yes／Ignore 怎麼選、關視窗的設定存檔）見 `docs/現場SOP.md` 第 7 節。
+   - 其他會跳出來的對話框（暫存資料庫已存在時 Yes／Ignore 怎麼選、關視窗的設定存檔）見 git 歷史裡的 `docs/現場SOP.md` 第 7 節（現場建圖已不使用）。
    - **（週一確認）** 啟動時可能跳出「Some parameters have been set on command line, do you want to set all other RTAB-Map's parameters to default?」（`start.sh` 一定帶命令列參數）。現在的做法是按 **No**；會不會出現、按哪個才對，週一第 7 項確認。
 4. 關掉 RTAB-Map 視窗，腳本就結束，並把 root 寫出的檔案還給你。視窗停在「按 Enter 關閉…」，出錯的訊息會留在畫面上。
 
 RTAB-Map 異常結束時，畫面會寫出結束代碼，暫存地圖留在 `data/db/rtabmap.tmp.db`，用 `scan/.venv/bin/scan rtab recovery data/db/rtabmap.tmp.db` 救回：原檔會改名成 `*.backup.db` 留著，救回的檔案用原來的檔名。救回後馬上改成這一段的名字：`mv -n data/db/rtabmap.tmp.db data/db/<段名>.db`（`-n`：同名檔已存在就不蓋掉）。不改的話，下次 New database 會跳出「暫存資料庫已存在」。只對異常結束留下的暫存檔用。救回後的大小不是判斷依據：實測有 57 MB 變 0.1 MB，也有 514 MB 幾乎不變；原檔都留在 `*.backup.db`。
 
-不想用命令列也可以：重開 RTAB-Map，File → New database 跳出「暫存資料庫已存在」時按 **Yes**，照 `docs/現場SOP.md` 第 7 節存成上一段的名字。GUI 救回不會留 `*.backup.db`；想留原檔就用上面的命令列。**絕不按 Ignore**，它會把上一段刪掉。
+不想用命令列也可以：重開 RTAB-Map，File → New database 跳出「暫存資料庫已存在」時按 **Yes**，照 git 歷史裡的 `docs/現場SOP.md` 第 7 節存成上一段的名字。GUI 救回不會留 `*.backup.db`；想留原檔就用上面的命令列。**絕不按 Ignore**，它會把上一段刪掉。
 
 設定與暫存都在專案裡（`HOME` 指到 `data/rtabmap_home`），不會動到你原本的 RTAB-Map 設定。
 
@@ -116,7 +116,7 @@ RTAB-Map 0.23.8、Apple Silicon、TUM 640×480、300 幀：
 | 兩段合併 `reprocess a.db b.db`（共 2986 個節點） | 21 秒 | 373 MB |
 | 合併後 `export`（同上參數） | 1753 秒 | 5589 MB |
 
-`export` 的時間大致跟幀數成正比，每幀約 0.6 秒：它對每一幀（含中間幀）都算一次貼圖（log 的 `Processed camera N/總數`）。記憶體高峰 2488 幀是 6479 MB（約 6.3 GB）、2986 幀是 5589 MB（約 5.5 GB），不是幀數越多越高，原因沒查。現場主路線 15 fps 錄 10 分鐘約 9000 幀，備援 30 fps 不抽幀的話 5 分鐘就是 9000 幀，沒有量過會用多少，16 GB 的 Mac 可能不夠。週一要實測（見 `docs/週一測試清單.md` 第 14、17 項）。
+`export` 的時間大致跟幀數成正比，每幀約 0.6 秒：它對每一幀（含中間幀）都算一次貼圖（log 的 `Processed camera N/總數`）。記憶體高峰 2488 幀是 6479 MB（約 6.3 GB）、2986 幀是 5589 MB（約 5.5 GB），不是幀數越多越高，原因沒查。現場主路線 15 fps 錄 10 分鐘約 9000 幀，備援 30 fps 不抽幀的話 5 分鐘就是 9000 幀，沒有量過會用多少，16 GB 的 Mac 可能不夠。週一要實測（舊的週一測試清單第 14、17 項，見 git 歷史）。
 
 `rtabmap-export` 有 `--density_radius`、`--density_angle`（每隔這個距離和角度只留一個位姿來組成點雲），我們包的 `scan rtab` 還沒有這兩個參數。直接呼叫 `rtabmap-export`（其餘旗標同上）對同一個 2488 幀的 db 試過 `--density_radius 0.1 --density_angle 15`（只留 206 個位姿組點雲）：626 秒（快 2.5 倍），記憶體高峰 5783 MB（比 6479 MB 少約 11%）。貼圖那一步仍然對 2488 幀各算一次（`Processed camera N/2488`），記憶體為什麼沒降沒查。所以它能省不少時間，記憶體只省一成。
 

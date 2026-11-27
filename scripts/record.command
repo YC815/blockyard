@@ -1,5 +1,5 @@
 #!/bin/bash
-# Finder 雙擊或管理頁「開始錄影」：備援錄影（RTAB-Map 開不了相機時用；會問一次電腦密碼）。
+# 進階：指令列錄影（平常在管理頁「錄新空間」錄；這支給沒開管理頁、要直接在終端機錄時用，會問一次電腦密碼）。
 # 錄進管理頁目前選的專案（data/projects/.current），成品是 data/projects/<專案>/段/<時間>_<段名>-01/raw/。
 cd "$(dirname "$0")/.." || exit 1
 export PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:$PATH"

@@ -2,11 +2,12 @@ import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { type ImportInfo, type PackMode, packExcludes, stageRemote, writeJson } from './projects.ts';
+import { aiTemplate, readSettings } from './settings.ts';
 
 export { validName } from './projects.ts';
 
 // 管理頁的背景工作：生成（scripts/build-raw.sh）、快速預覽（build-raw.sh --preview）、合併（scripts/merge-scenes.sh）、
-// 打包（viewer/scripts/pack.sh）、匯入（viewer/scripts/import.sh）遊戲版導覽影片（scripts/game-tour.sh）與畫好佈局後建遊戲版（scripts/game-build.sh）。
+// 打包（viewer/scripts/pack.sh）、匯入（viewer/scripts/import.sh）遊戲版導覽影片（scripts/game-tour.sh）、建遊戲版（scripts/game-build.sh）、AI 重建（scripts/game-ai.sh）與 Roblox 輸出（scripts/game-roblox.sh）。
 // 狀態全部放在檔案裡（<專案>/工作紀錄/<id>.json、<id>.log、<id>.exit；匯入的放 data/projects/.工作紀錄/，因為專案可能還不存在），
 // 伺服器關掉、Vite 重啟都不會錯亂：
 // - 腳本用 detached 跑在自己的 session，輸出直接寫進 log 檔，dev server 關掉（或終端機視窗關掉）工作照跑。
@@ -14,7 +15,7 @@ export { validName } from './projects.ts';
 // - 沒有 .exit、行程也不在了 = 中斷（當機、重開機、被砍）。
 // 佇列是全域的，同一時間只跑一個（很吃 CPU 與記憶體，打包、匯入也不能跟生成同時動同一個專案）；排隊中的要等管理頁開著才會開始。
 
-export type JobKind = 'build' | 'preview' | 'merge' | 'pack' | 'import' | 'tour' | 'gamebuild';
+export type JobKind = 'build' | 'preview' | 'merge' | 'pack' | 'import' | 'tour' | 'gamebuild' | 'ai' | 'roblox';
 export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'interrupted' | 'canceled';
 
 export interface ImportPlan extends ImportInfo {
@@ -29,8 +30,12 @@ export interface Job {
   project: string;
   /** build／preview：段/ 底下的資料夾名 */
   segment?: string;
-  /** merge：新場景名（場景/<name>/）；tour：遊戲版名（遊戲版/<name>/）；gamebuild：drawing.json 的場景名 */
+  /** merge：新場景名（場景/<name>/）；tour：遊戲版名（遊戲版/<name>/）；gamebuild／ai／roblox：遊戲版名 */
   name?: string;
+  /** gamebuild／ai：參考的掃描（相對專案：段/<資料夾> 或 場景/<名>）；舊的 gamebuild 沒有，用 場景/<name> */
+  source?: string;
+  /** ai：new＝新空間、notes＝處理回報 */
+  mode?: 'new' | 'notes';
   /** merge：段資料夾名，第一個是座標原點 */
   segments?: string[];
   /** pack：模式、輸出的 zip（絕對路徑）、排入時估的大小（位元組） */
@@ -177,7 +182,10 @@ export function outputKey(j: Pick<Job, 'kind' | 'project' | 'segment' | 'name'>)
     case 'tour':
       return `${j.project}/遊戲版/${j.name}/導覽`;
     case 'gamebuild':
+    case 'ai': // AI 重建最後也會建模，跟 gamebuild 寫同一個 模型/，不能同時跑
       return `${j.project}/遊戲版/${j.name}/建置`;
+    case 'roblox':
+      return `${j.project}/遊戲版/${j.name}/roblox`;
     default:
       return `${j.kind}:${j.project}`;
   }
@@ -454,7 +462,15 @@ export class JobRunner {
       case 'tour':
         return ['bash', 'scripts/game-tour.sh', this.arg(proj), job.name!];
       case 'gamebuild':
-        return ['bash', 'scripts/game-build.sh', this.arg(proj), job.name!];
+        return ['bash', 'scripts/game-build.sh', this.arg(proj), job.name!, job.source ?? `場景/${job.name}`];
+      case 'roblox':
+        return ['bash', 'scripts/game-roblox.sh', this.arg(proj), job.name!];
+      case 'ai': {
+        const ai = readSettings(this.root).ai;
+        const template = aiTemplate(ai);
+        if (!template) throw new Error('先在設定選一個 AI');
+        return ['bash', 'scripts/game-ai.sh', path.join(proj, '遊戲版', job.name!), path.join(proj, job.source!), job.mode ?? 'new', String(ai.parallel), template];
+      }
       case 'pack': {
         const { mode, out } = job.pack!;
         const script = path.join(this.helperDir, 'pack.sh');

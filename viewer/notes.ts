@@ -61,6 +61,14 @@ function jpeg(dataUrl: unknown): Buffer {
   return Buffer.from(m[1], 'base64');
 }
 
+/** 遊戲版縮圖：寫到 遊戲版/<名>/thumb.jpg（JPEG、≤2 MB；名字照回報的規則檢查） */
+export function saveThumb(projectsDir: string, project: unknown, game: unknown, image: unknown): void {
+  const gameDir = path.dirname(notesDir(projectsDir, project, game));
+  const img = jpeg(image);
+  if (img.length > 2 << 20) throw new Error('縮圖不能超過 2 MB');
+  writeFileSync(path.join(gameDir, 'thumb.jpg'), img);
+}
+
 /** 新增一則回報：檢查格式、編號接在最大的後面、截圖存成 <編號>.jpg。 */
 export function addNote(dir: string, body: Record<string, unknown>, now = new Date()): Note {
   const text = typeof body.text === 'string' ? body.text.trim() : '';
